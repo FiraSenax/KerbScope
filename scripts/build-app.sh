@@ -31,11 +31,7 @@ plutil -replace CFBundleShortVersionString -string "$VERSION" "$APP/Contents/Inf
 plutil -replace CFBundleVersion -string "$VERSION" "$APP/Contents/Info.plist"
 plutil -lint "$APP/Contents/Info.plist"
 
-for size in 16 32 128 256 512; do
-  name="build/AppIcon.iconset/icon_${size}x${size}"
-  sips -z "$size" "$size" Resources/AppIcon.png --out "$name.png" >/dev/null
-  sips -z "$((size*2))" "$((size*2))" Resources/AppIcon.png --out "$name@2x.png" >/dev/null
-done
+swift scripts/render-icon.swift
 iconutil -c icns build/AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns"
 
 if [[ "${SIGN_ID:--}" != "-" ]]; then

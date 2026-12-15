@@ -5,7 +5,7 @@
   "background": "Installer.png",
   "window": {
     "position": { "x": 180, "y": 120 },
-    "size": { "width": 672, "height": 378 }
+    "size": { "width": 672, "height": 410 }
   },
   "icon-size": 112,
   "text-size": 13,

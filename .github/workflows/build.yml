@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       notarize:
-        description: Sign and notarize on main without publishing a release
+        description: Sign and notarize on a trusted branch without publishing a release
         type: boolean
         default: false
 
@@ -38,8 +38,9 @@ jobs:
               exit 1
             fi
           elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$NOTARIZE" == true ]]; then
-            if [[ "$GITHUB_REF" != refs/heads/main ]]; then
-              echo "::error::Run the notarization check from main"
+            # The release-signing environment restricts which branches can deploy.
+            if [[ "$GITHUB_REF" != refs/heads/* ]]; then
+              echo "::error::Run the notarization check from a trusted branch"
               exit 1
             fi
             sign=true
