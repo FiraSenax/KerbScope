@@ -37,11 +37,13 @@ public struct Credential: Equatable, Sendable {
 public enum KerberosError: Error, LocalizedError {
     case commandFailed(String, Int32, String)
     case badOutput(String)
+    case ambiguousRealm(String)
 
     public var errorDescription: String? {
         switch self {
         case let .commandFailed(cmd, code, err): return "\(cmd) failed (\(code)): \(err)"
         case let .badOutput(msg): return "Unexpected klist output: \(msg)"
+        case let .ambiguousRealm(realm): return "Several valid tickets match \(realm). Choose one in KerbSwitch."
         }
     }
 }
@@ -133,12 +135,13 @@ public enum Kerberos {
         try run("/usr/bin/kswitch", ["--cache=\(c.cacheName)"])
     }
 
-    /// If a valid credential for `realm` exists and is not the default, switch to it.
+    /// Switch only when a single valid credential for `realm` is available.
     /// Returns the credential that was switched to, or nil if nothing changed.
     @discardableResult
     public static func ensureDefault(realm: String) throws -> Credential? {
         let plan = SwitchPlan.evaluate(try list(), preferredRealm: realm, autoSwitch: true,
                                        temporary: nil, now: Date())
+        if plan == .preferredAmbiguous { throw KerberosError.ambiguousRealm(realm) }
         guard case let .switchToPreferred(target) = plan else { return nil }
         try setDefault(target)
         return target

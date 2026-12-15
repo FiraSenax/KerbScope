@@ -29,7 +29,7 @@ public struct TemporarySwitch: Codable, Equatable, Sendable {
 /// A decision for one snapshot of the ticket list. Only the two switch cases require a change.
 public enum SwitchPlan: Equatable, Sendable {
     case idle, noTickets
-    case preferredMissing, preferredExpired, preferredActive
+    case preferredMissing, preferredExpired, preferredAmbiguous, preferredActive
     case switchToPreferred(Credential)
     case temporaryUnavailable, temporaryActive
     case switchToTemporary(Credential)
@@ -55,6 +55,8 @@ public enum SwitchPlan: Equatable, Sendable {
         let valid = matches.filter { $0.isValid(at: now) }
         if valid.contains(where: \.isDefault) { return .preferredActive }
         guard let target = valid.first else { return .preferredExpired }
+        // A realm alone cannot distinguish multiple accounts or caches.
+        guard valid.count == 1 else { return .preferredAmbiguous }
         return .switchToPreferred(target)
     }
 }

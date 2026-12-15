@@ -41,6 +41,15 @@ import KerbSwitchCore
         #expect(plan([ticket("old", active: true, expired: true), other]) == .switchToPreferred(other))
     }
 
+    @Test func waitsForAnExplicitChoiceWhenSeveralCachesMatch() {
+        let current = ticket("cloud", realm: "OTHER.EXAMPLE", active: true)
+        let first = ticket("first")
+        let second = ticket("second")
+        #expect(plan([current, first, second]) == .preferredAmbiguous)
+        #expect(plan([second, current, first]) == .preferredAmbiguous)
+        #expect(plan([current, first, ticket("second", expired: true)]) == .switchToPreferred(first))
+    }
+
     @Test func temporarySwitchPinsOnlyTheSelectedCache() {
         let temporary = TemporarySwitch(cacheName: "selected", expiresAt: now.addingTimeInterval(60))
         let target = ticket("selected")

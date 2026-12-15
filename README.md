@@ -35,10 +35,11 @@ KerbSwitch does that switch for you.
 - **Switch Temporarily** for 15, 30 or 60 minutes, with **Return Now** to end early
 - Optional local expiry notifications for the default ticket
 - **Switching Status** explains missing or expired tickets and offers **Check Again**
+- **SAP GUI** checks your preferred ticket before opening SAP GUI for Java
 - Launch at login (via `SMAppService`)
 - CLI mode for scripts: `KerbSwitch.app/Contents/MacOS/KerbSwitch --ensure CORP.EXAMPLE.COM`
-- No network access, no privileges, no secrets touched: it only calls
-  `/usr/bin/klist --list-all --json` and `/usr/bin/kswitch --cache=…`
+- Ticket selection uses the local macOS commands `/usr/bin/klist --list-all --json`
+  and `/usr/bin/kswitch --cache=…`. KerbSwitch needs no passwords or administrator access.
 
 ## Install
 
@@ -55,6 +56,33 @@ Requires macOS 13 or later on Apple silicon or Intel.
 
 After the default changes, restart apps that cache the ticket or the
 credential they derived from it.
+
+## Open SAP GUI with the right ticket
+
+If you have both Entra and on-premises tickets, start with the realm your
+SAP system uses for SSO. The [SAP Community walkthrough](https://community.sap.com/t5/technology-blog-posts-by-members/setting-the-default-kerberos-credential-in-macbook-credential-cache/ba-p/14306359)
+describes this setup.
+
+1. In **Preferred realm**, choose the realm used by SAP, such as `CORP.EXAMPLE.COM`.
+   Clicking a ticket in the main menu also updates this preference.
+2. Choose **SAP GUI → Open SAP GUI**. The first time, select your SAP GUI for
+   Java app, usually under **Applications → SAP Clients**. KerbSwitch remembers
+   the location. Use **Choose SAP GUI…** to change it.
+3. KerbSwitch checks the current default, switches if needed and verifies
+   the selected cache and account before opening SAP GUI. This works even
+   with automatic switching off. The new default stays in effect for other
+   apps too. Launches from Finder or the Dock skip this check.
+
+For missing or expired tickets, the alert offers **Open Ticket Viewer**.
+If a temporary switch conflicts, use **Return Now** or wait for it to end.
+When several valid tickets match and none is the default, choose one in
+the main menu first. In this case automatic switching waits for your
+choice and the `--ensure` command exits with an error.
+
+If KerbSwitch detects a running SAP GUI or Secure Login Client, it warns
+that SAP may still be using an earlier ticket. It cannot inspect their
+internal caches or confirm an SAP sign-in. To start fresh, cancel, save
+your work, quit both apps and retry from KerbSwitch.
 
 ## Temporary switches and reminders
 
