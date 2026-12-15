@@ -40,11 +40,8 @@ KerbSwitch does that switch for you.
 ## Install
 
 1. Download `KerbSwitch.zip` from Releases, unzip, move `KerbSwitch.app` to `/Applications`.
-2. The app is ad-hoc signed, not notarized. On first start either right-click and pick
-   **Open**, or run:
-   ```
-   xattr -dr com.apple.quarantine /Applications/KerbSwitch.app
-   ```
+2. Release builds are signed with a Developer ID and notarized by Apple, so they
+   open without a Gatekeeper warning.
 3. Click the key icon, click your on-prem ticket, enable
    **Keep preferred realm as default** and **Launch at login**.
 
@@ -60,8 +57,17 @@ swift test
 scripts/build-app.sh 0.1.0      # -> build/KerbSwitch.app, build/KerbSwitch.zip
 ```
 
-Set `SIGN_ID="Developer ID Application: …"` to sign with a real certificate,
-and `BUNDLE_ID` to change the bundle identifier.
+Local builds are ad-hoc signed. To sign and notarize locally:
+
+```
+SIGN_ID="Developer ID Application: <Name> (<TEAMID>)" scripts/build-app.sh 0.1.0
+APPLE_ID=… APPLE_TEAM_ID=… APPLE_APP_PASSWORD=… scripts/notarize.sh
+```
+
+Release tags (`v*`) are signed and notarized in GitHub Actions. The workflow
+expects these secrets in the `release-signing` environment:
+`MACOS_CERTIFICATE_P12` (base64 .p12), `MACOS_CERTIFICATE_PASSWORD`,
+`MACOS_SIGN_IDENTITY`, `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD`.
 
 ## License
 
