@@ -32,6 +32,9 @@ KerbSwitch does that switch for you.
 - **Preferred realm** + **Keep preferred realm as default**: re-applies your
   choice every 30 s and after wake/unlock, so renewals don't break SSO
 - Warning icon when the preferred realm is available but not default
+- **Switch Temporarily** for 15, 30 or 60 minutes, with **Return Now** to end early
+- Optional local expiry notifications for the default ticket
+- **Switching Status** explains missing or expired tickets and offers **Check Again**
 - Launch at login (via `SMAppService`)
 - CLI mode for scripts: `KerbSwitch.app/Contents/MacOS/KerbSwitch --ensure CORP.EXAMPLE.COM`
 - No network access, no privileges, no secrets touched: it only calls
@@ -52,6 +55,24 @@ Requires macOS 13 or later on Apple silicon or Intel.
 
 After the default changes, restart apps that cache the ticket or the
 credential they derived from it.
+
+## Temporary switches and reminders
+
+Choose **Switch Temporarily**, a valid ticket and a duration. The preferred
+realm stays unchanged. KerbSwitch keeps that specific cache selected until
+the timer ends or the ticket expires. With automatic switching enabled it
+then resumes the preferred realm. In manual mode it restores the previous
+ticket if still valid and the temporary ticket is still the default.
+A normal click on a ticket ends the timer and saves the new preference.
+
+The timer stores cache identifiers and a deadline in local preferences so
+it can resume after a restart. KerbSwitch checks the deadline on wake and
+launch. It must be running to switch tickets.
+
+Enable **Warn 10 minutes before expiry** to request macOS notifications.
+If the current ticket has less than ten minutes left, the first warning
+is immediate. The notification omits usernames and realm names. Switching
+or renewing tickets updates the scheduled warning.
 
 ## Build and test
 
