@@ -163,7 +163,8 @@ trusted release tags (`v*`).
 | `APPLE_APP_PASSWORD` | App-specific password for notarization |
 
 For a full rehearsal, run **Build KerbSwitch** on `main` with **Sign and
-notarize** enabled. This uploads artifacts to the workflow run only. Pushing
+notarize** enabled. Optionally enter a version such as `0.2.0` to identify
+the test build. This uploads artifacts to the workflow run only. Pushing
 a tag such as `v1.2.3` publishes a GitHub Release after Apple accepts both
 submissions, the tickets are stapled and verified, and Gatekeeper accepts
 the app and disk image. The release includes the DMG, ZIP and SHA-256 checksums.

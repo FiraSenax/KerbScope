@@ -7,6 +7,10 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      version:
+        description: Test build version (for example 0.2.0). Manual builds never publish a release.
+        type: string
+        default: "0.0.0"
       notarize:
         description: Sign and notarize on a trusted branch without publishing a release
         type: boolean
@@ -27,16 +31,13 @@ jobs:
         id: plan
         env:
           NOTARIZE: ${{ inputs.notarize }}
+          TEST_VERSION: ${{ inputs.version }}
         run: |
           sign=false
-          version=0.0.0
+          version="${TEST_VERSION:-0.0.0}"
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]]; then
             sign=true
             version="${GITHUB_REF_NAME#v}"
-            if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-              echo "::error::Release tags must look like v1.2.3"
-              exit 1
-            fi
           elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$NOTARIZE" == true ]]; then
             # The release-signing environment restricts which branches can deploy.
             if [[ "$GITHUB_REF" != refs/heads/* ]]; then
@@ -44,6 +45,10 @@ jobs:
               exit 1
             fi
             sign=true
+          fi
+          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Use 1.2.3 for a test build or v1.2.3 for a release tag"
+            exit 1
           fi
           echo "sign=$sign" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
