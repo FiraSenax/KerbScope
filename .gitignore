@@ -4,3 +4,9 @@ build/
 *.xcodeproj
 DerivedData/
 .DS_Store
+
+# Signing credentials
+*.p12
+*.p8
+*.keychain-db
+.env

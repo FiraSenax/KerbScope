@@ -1,9 +1,9 @@
+<img src="Resources/AppIcon.png" width="112" alt="Cerberus with two switching arrows">
+
 # KerbSwitch
 
 A tiny macOS menu bar app that shows your Kerberos tickets and lets you choose
 which one is the **default credential**, and keeps it that way.
-
-
 
 ## Why
 
@@ -39,35 +39,86 @@ KerbSwitch does that switch for you.
 
 ## Install
 
-1. Download `KerbSwitch.zip` from Releases, unzip, move `KerbSwitch.app` to `/Applications`.
-2. Release builds are signed with a Developer ID and notarized by Apple, so they
-   open without a Gatekeeper warning.
-3. Click the key icon, click your on-prem ticket, enable
+Requires macOS 13 or later on Apple silicon or Intel.
+
+1. Open `KerbSwitch.dmg` from [Releases](https://github.com/FiraSenax/kerbswitch/releases)
+   and drag KerbSwitch into Applications. You can also extract `KerbSwitch.zip`
+   and move the app there.
+2. Launch KerbSwitch from Applications. Look for the three dog heads in the menu
+   bar. A slash means no tickets are available. An exclamation mark warns that a
+   valid ticket for your preferred realm is available but isn't the default.
+3. Choose your on-prem ticket. To keep it selected across logins, enable
    **Keep preferred realm as default** and **Launch at login**.
 
 After the default changes, restart apps that cache the ticket or the
 credential they derived from it.
 
-## Build
+## Build and test
 
-Needs only the Xcode Command Line Tools (macOS 13+).
+Use Xcode 16 or newer for Swift Testing. To build the DMG, use macOS 15 or
+newer with Python 3.11+ on your PATH. The packaging script installs pinned
+Python wheels into `build/dmg-env` and runs without Finder automation.
 
-```
+```bash
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 swift test
-scripts/build-app.sh 0.1.0      # -> build/KerbSwitch.app, build/KerbSwitch.zip
+scripts/build-app.sh 0.1.0
+scripts/build-dmg.sh
+scripts/verify.sh
 ```
 
-Local builds are ad-hoc signed. To sign and notarize locally:
+Local test builds use ad hoc app signing. The scripts generate a universal
+binary, the icon set, a Retina disk image and a ZIP. Verification mounts the
+image read-only, checks the Applications link and both architectures, compares
+both copies of the app and writes `build/SHA256SUMS.txt`. It never launches
+KerbSwitch. Distribute the archives from `build/`. A cloud sync service may
+add Finder metadata to the loose `build/KerbSwitch.app` after signing.
 
-```
-SIGN_ID="Developer ID Application: <Name> (<TEAMID>)" scripts/build-app.sh 0.1.0
-APPLE_ID=… APPLE_TEAM_ID=… APPLE_APP_PASSWORD=… scripts/notarize.sh
+## Sign and notarize locally
+
+Use a Developer ID Application certificate with its private key in your
+keychain. Create a [notarytool profile](https://developer.apple.com/documentation/technotes/tn3147-migrating-to-the-latest-notarization-tool)
+once. Enter the app-specific password at the prompt.
+
+```bash
+xcrun notarytool store-credentials KerbSwitch --apple-id "you@example.com" --team-id "TEAMID"
 ```
 
-Release tags (`v*`) are signed and notarized in GitHub Actions. The workflow
-expects these secrets in the `release-signing` environment:
-`MACOS_CERTIFICATE_P12` (base64 .p12), `MACOS_CERTIFICATE_PASSWORD`,
-`MACOS_SIGN_IDENTITY`, `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD`.
+Run these commands in order. The first submission covers the app in the ZIP.
+The second covers the signed disk image containing that same stapled app.
+
+```bash
+export SIGN_ID="Developer ID Application: Your Name (TEAMID)"
+export NOTARY_PROFILE=KerbSwitch
+scripts/build-app.sh 0.1.0
+scripts/notarize.sh app
+scripts/build-dmg.sh
+scripts/notarize.sh dmg
+scripts/verify.sh --notarized
+```
+
+## GitHub Actions
+
+Pull requests, pushes to `main` and regular manual runs produce test artifacts.
+Configure these six secrets in the **release-signing** environment for
+distribution builds. Restrict its deployment branches and tags to `main` and
+trusted release tags (`v*`).
+
+| Secret | Value |
+| --- | --- |
+| `MACOS_CERTIFICATE_P12` | Base64-encoded Developer ID Application certificate and private key exported as a password-protected .p12 |
+| `MACOS_CERTIFICATE_PASSWORD` | Password for the .p12 export |
+| `MACOS_SIGN_IDENTITY` | Full Developer ID Application identity from `security find-identity -v -p codesigning` |
+| `APPLE_ID` | Apple Account email |
+| `APPLE_TEAM_ID` | Developer team ID for the certificate |
+| `APPLE_APP_PASSWORD` | App-specific password for notarization |
+
+For a full rehearsal, run **Build KerbSwitch** on `main` with **Sign and
+notarize** enabled. This uploads artifacts to the workflow run only. Pushing
+a tag such as `v1.2.3` publishes a GitHub Release after Apple accepts both
+submissions, the tickets are stapled and verified, and Gatekeeper accepts
+the app and disk image. The release includes the DMG, ZIP and SHA-256 checksums.
+A failed check stops publication.
 
 ## License
 

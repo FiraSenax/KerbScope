@@ -84,23 +84,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func updateIcon() {
         let creds = currentCredentials()
         let def = creds.first(where: \.isDefault)
-        let symbol: String
-        var tooltip: String
+        let icon: MenuBarIcon
+        let tooltip: String
         if creds.isEmpty {
-            symbol = "key.slash"
+            icon = .noTickets
             tooltip = "No Kerberos tickets"
         } else if let realm = preferredRealm,
                   creds.contains(where: { $0.realm.caseInsensitiveCompare(realm) == .orderedSame && !$0.isExpired }),
                   def?.realm.caseInsensitiveCompare(realm) != .orderedSame {
-            symbol = "exclamationmark.triangle"
+            icon = .realmMismatch
             tooltip = "Default is not \(realm)"
         } else {
-            symbol = "key.fill"
+            icon = .ready
             tooltip = "Default: \(def?.principal ?? "none")"
         }
         if let b = statusItem.button {
-            b.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tooltip)
-            b.image?.isTemplate = true
+            b.image = icon.image
+            b.setAccessibilityLabel("KerbSwitch, " + tooltip)
             b.toolTip = "KerbSwitch\n" + tooltip
         }
     }
