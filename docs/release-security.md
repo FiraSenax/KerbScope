@@ -39,6 +39,13 @@ The Python checks validate the intended rules and job names. Only GitHub can
 confirm that a specific account supports the rules, that an import succeeds
 and which actors have permission to bypass them.
 
+Run `scripts/test-bandit.sh` on macOS with Python 3.13 and `jq` to reproduce
+the Bandit step of the required `test` job. It downloads hash-checked wheels
+into a temporary environment and scans every Git-tracked `.py` file. Stage
+new scripts before testing locally. Findings at any severity, parsing errors
+and missing files fail the check. The subprocess exceptions identify the
+reviewed lines and rules (`B404` or `B603`) with a reason at each site.
+
 To verify existing notarized archives, put the DMG and ZIP in `build/` and
 set `EXPECTED_VERSION` and `APPLE_TEAM_ID` independently from trusted release
 records. Then run `scripts/verify.sh --notarized`. Verification requires the

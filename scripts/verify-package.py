@@ -4,7 +4,7 @@ import os
 import plistlib
 import re
 import stat
-import subprocess
+import subprocess  # nosec B404 # Run system verification tools with argument lists.
 import zipfile
 from pathlib import Path
 
@@ -54,10 +54,11 @@ def check_signature(path, identifier, team, architectures=()):
         requirement = (f'=anchor apple generic and certificate leaf[subject.OU] = "{team}" '
                        'and certificate leaf[field.1.2.840.113635.100.6.1.13] exists')
         command.append("--test-requirement=" + requirement)
-    subprocess.run([*command, path], check=True)
+    subprocess.run([*command, path], check=True)  # nosec B603 # Fixed codesign verifier and validated team ID.
     for arch in architectures or (None,):
         display = ["/usr/bin/codesign", "--display"] + (["--arch", arch] if arch else [])
-        details = subprocess.check_output([*display, "--verbose=4", path],
+        # Read signature metadata for each validated architecture with system codesign.
+        details = subprocess.check_output([*display, "--verbose=4", path],  # nosec B603
                                           stderr=subprocess.STDOUT, text=True)
         require(f"Identifier={identifier}" in details.splitlines(), "Unexpected signing identifier.")
         if team:
@@ -65,7 +66,8 @@ def check_signature(path, identifier, team, architectures=()):
         if arch:
             require(re.search(r"^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime", details, re.M),
                     "Hardened runtime is missing.")
-            entitlements = subprocess.check_output([*display, "--entitlements", "-", path],
+            # The entitlement query passes the bundle path as a single codesign argument.
+            entitlements = subprocess.check_output([*display, "--entitlements", "-", path],  # nosec B603
                                                     stderr=subprocess.DEVNULL)
             require(not entitlements, "The app must have no entitlements.")
 
@@ -95,7 +97,9 @@ def check_app(app, files, version, team):
         require(info.get(key) == value, f"Unexpected {key}.")
     binary = app / "Contents/MacOS/KerbSwitch"
     require(os.access(binary, os.X_OK), "The application is not executable.")
-    arches = subprocess.check_output(["/usr/bin/lipo", "-archs", binary], text=True).split()
+    # System lipo only inspects the fixed executable within the validated bundle.
+    output = subprocess.check_output(["/usr/bin/lipo", "-archs", binary], text=True)  # nosec B603
+    arches = output.split()
     require(sorted(arches) == ["arm64", "x86_64"], "Unexpected binary architectures.")
     check_signature(app, BUNDLE_ID, team, arches)
 

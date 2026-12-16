@@ -11,6 +11,11 @@ updates:
     schedule:
       interval: "weekly"
 
+  - package-ecosystem: "pip"
+    directory: "/.github/bandit"
+    schedule:
+      interval: "weekly"
+
   - package-ecosystem: "swift"
     directory: "/"
     schedule:
