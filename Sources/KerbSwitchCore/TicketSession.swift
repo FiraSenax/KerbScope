@@ -1,0 +1,153 @@
+import Foundation
+
+/// A serial operation over a fresh snapshot. Only the caller persists the verified result.
+public struct TicketSession: Sendable, Equatable {
+    public var preferred: String?
+    public var automatic: Bool
+    public var temporary: TemporarySwitch?
+    public var readOnly: Bool
+
+    public init(preferred: String? = nil, automatic: Bool = false,
+                temporary: TemporarySwitch? = nil, readOnly: Bool = false) {
+        self.preferred = preferred
+        self.automatic = automatic
+        self.temporary = temporary
+        self.readOnly = readOnly
+    }
+
+    public enum Request: Sendable, Equatable {
+        case observe, maintain, endTemporary, launch, select(Credential, minutes: Int?)
+    }
+
+    public enum Issue: LocalizedError, Equatable, Sendable {
+        case kerberos(KerberosError), readOnly, temporaryConflict, unavailable, previousUnavailable
+
+        public var errorDescription: String? {
+            switch self {
+            case .kerberos(let error): return error.errorDescription
+            case .readOnly: return "Switching is paused during read-only diagnostics."
+            case .temporaryConflict: return "End the temporary selection before opening this application."
+            case .unavailable: return "The selected ticket changed or expired. Refresh and choose again."
+            case .previousUnavailable: return "The previous ticket is unavailable. Choose a valid ticket."
+            }
+        }
+    }
+
+    public struct Result: Sendable {
+        public fileprivate(set) var session: TicketSession
+        public fileprivate(set) var before: [Credential]?
+        public fileprivate(set) var current: [Credential]?
+        public fileprivate(set) var attempted = false
+        public fileprivate(set) var issue: Issue?
+        public var confirmedSwitch: Bool { attempted && issue == nil }
+    }
+
+    /// Keep observations and corrections distinct, including on an unsuccessful verification.
+    public func run(_ request: Request,
+                    list: () throws -> [Credential] = Kerberos.list,
+                    setDefault: (Credential) throws -> Void = Kerberos.setDefault,
+                    now: () -> Date = Date.init) -> Result {
+        var result = Result(session: self)
+        do {
+            let tickets = try list()
+            guard Credential.isConsistentSnapshot(tickets) else { throw KerberosError.invalidSnapshot }
+            result.before = tickets
+            result.current = tickets
+            if request == .observe { return result }
+            if readOnly {
+                if request != .maintain { result.issue = .readOnly }
+                return result
+            }
+            let date = now()
+            var next = self
+            let target: Credential?
+            switch request {
+            case .observe: return result
+            case .launch:
+                target = try launchTarget(in: tickets, at: date)
+            case let .select(selected, minutes):
+                guard let fresh = tickets.first(where: {
+                    $0.cacheName == selected.cacheName && $0.rawPrincipal == selected.rawPrincipal && $0.isValid(at: date)
+                }) else { throw Issue.unavailable }
+                if let minutes {
+                    let previous = tickets.first { $0.isDefault && $0.isValid(at: date) }
+                    guard [15, 30, 60].contains(minutes), temporary == nil, !fresh.isDefault,
+                          automatic || previous != nil, let expiry = fresh.expires else { throw Issue.unavailable }
+                    next.temporary = TemporarySwitch(selected: fresh,
+                        expiresAt: min(date.addingTimeInterval(Double(minutes * 60)), expiry),
+                        previous: previous)
+                } else {
+                    next.temporary = nil
+                    next.preferred = fresh.realm
+                }
+                target = fresh.isDefault ? nil : fresh
+            case .maintain, .endTemporary:
+                var plan = next.plan(tickets, at: date)
+                var restore: Credential?
+                if let temporary, request == .endTemporary || temporary.expiresAt <= date || plan == .temporaryUnavailable {
+                    next.temporary = nil
+                    if !automatic {
+                        restore = temporary.previousDefault(in: tickets, at: date)
+                        if restore == nil && tickets.contains(where: { $0.isDefault && $0.cacheName == temporary.cacheName }) {
+                            result.session = next
+                            throw Issue.previousUnavailable
+                        }
+                        // A failed manual restore must remain due. A later check must never re-apply the override.
+                        if restore != nil {
+                            result.session.temporary = temporary.due(at: date)
+                        }
+                    } else {
+                        result.session = next
+                    }
+                    plan = next.plan(tickets, at: date)
+                }
+                switch plan {
+                case let .switchToPreferred(ticket), let .switchToTemporary(ticket): target = ticket
+                default: target = restore
+                }
+            }
+
+            if let target {
+                result.attempted = true
+                result.current = nil
+                try setDefault(target)
+                let updated = try list()
+                guard Credential.isConsistentSnapshot(updated) else { throw KerberosError.invalidSnapshot }
+                result.current = updated
+                guard target.isConfirmedDefault(in: updated, at: now()) else { throw KerberosError.notConfirmed }
+            }
+            result.session = next
+        } catch let error as KerberosError {
+            result.issue = .kerberos(error)
+        } catch let issue as Issue {
+            result.issue = issue
+        } catch {
+            result.issue = .kerberos(result.attempted ? .notConfirmed : .readFailed)
+        }
+        return result
+    }
+
+    public func plan(_ tickets: [Credential], at date: Date) -> SwitchPlan {
+        SwitchPlan.evaluate(tickets, preferredRealm: preferred, autoSwitch: automatic, temporary: temporary, now: date)
+    }
+
+    private func launchTarget(in tickets: [Credential], at date: Date) throws -> Credential? {
+        guard let preferred, !preferred.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { throw KerberosError.invalidRealm }
+        // A pending restore must run separately, never as a side effect of a launch.
+        if let temporary, temporary.expiresAt <= date { throw Issue.temporaryConflict }
+        switch SwitchPlan.evaluate(tickets, preferredRealm: preferred, autoSwitch: true, temporary: temporary, now: date) {
+        case .idle: throw KerberosError.invalidRealm
+        case .noTickets, .preferredMissing: throw KerberosError.preferredMissing
+        case .preferredExpired: throw KerberosError.preferredExpired
+        case .preferredAmbiguous: throw KerberosError.ambiguousRealm
+        case .preferredActive: return nil
+        case .temporaryUnavailable, .switchToTemporary: throw Issue.temporaryConflict
+        case .temporaryActive:
+            guard tickets.first(where: \.isDefault)?.realm.caseInsensitiveCompare(preferred) == .orderedSame
+            else { throw Issue.temporaryConflict }
+            return nil
+        case .switchToPreferred(let target): return target
+        }
+    }
+}

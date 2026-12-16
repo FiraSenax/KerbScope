@@ -6,7 +6,7 @@ import KerbSwitchCore
     let now = Date(timeIntervalSince1970: 1_800_000_000)
 
     private func ticket(_ cache: String, realm: String = "WORK.EXAMPLE", active: Bool = false,
-                        expired: Bool = false, remaining: TimeInterval? = nil) -> Credential {
+                        expired: Bool = false, remaining: TimeInterval? = 7200) -> Credential {
         Credential(rawPrincipal: "test@\(realm)", cacheName: cache, isDefault: active,
                    isExpired: expired, expires: remaining.map { now.addingTimeInterval($0) })
     }
@@ -28,7 +28,7 @@ import KerbSwitchCore
     }
 
     @Test func usesBothExpirationSignals() {
-        #expect(ticket("unknown").isValid(at: now))
+        #expect(!ticket("unknown", remaining: nil).isValid(at: now))
         #expect(!ticket("expired", expired: true).isValid(at: now))
         #expect(!ticket("stale", expired: true, remaining: 60).isValid(at: now))
         #expect(!ticket("boundary", remaining: 0).isValid(at: now))
@@ -48,6 +48,19 @@ import KerbSwitchCore
         #expect(plan([current, first, second]) == .preferredAmbiguous)
         #expect(plan([second, current, first]) == .preferredAmbiguous)
         #expect(plan([current, first, ticket("second", expired: true)]) == .switchToPreferred(first))
+    }
+
+    @Test func invalidSnapshotPreventsAutomaticOrTemporarySwitch() {
+        let current = ticket("other", realm: "OTHER.EXAMPLE", active: true)
+        let preferred = ticket("work")
+        let temporary = TemporarySwitch(cacheName: "work", expiresAt: now.addingTimeInterval(60))
+        for invalid in [ticket("work", realm: "SECOND.EXAMPLE"), ticket("extra", active: true),
+                        ticket("invalid", remaining: nil)] {
+            let snapshot = [current, preferred, invalid]
+            #expect(plan(snapshot) == .preferredAmbiguous)
+            #expect(plan(snapshot, temporary: temporary) == .preferredAmbiguous)
+            #expect(!current.isConfirmedDefault(in: snapshot, at: now))
+        }
     }
 
     @Test func temporarySwitchPinsOnlyTheSelectedCache() {

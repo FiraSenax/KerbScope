@@ -13,6 +13,7 @@ if [[ -n "${NOTARY_PROFILE:-}" ]]; then
 else
   auth=(--apple-id "${APPLE_ID:?}" --team-id "${APPLE_TEAM_ID:?}" --password "${APPLE_APP_PASSWORD:?}")
 fi
+unset APPLE_ID APPLE_APP_PASSWORD
 
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
@@ -29,22 +30,23 @@ fi
 echo "Submitting $archive to Apple"
 result="$stage/result.json"
 if ! xcrun notarytool submit "$stage/$archive" "${auth[@]}" --wait --timeout 30m \
-    --output-format json > "$result" ||
-    [[ "$(plutil -extract status raw "$result")" != "Accepted" ]]; then
-  cat "$result" >&2
-  if id="$(plutil -extract id raw "$result" 2>/dev/null)"; then
-    xcrun notarytool log "$id" "${auth[@]}" >&2 || true
-  fi
+    --output-format json > "$result"; then
+  echo "Notarization submission failed." >&2
   exit 1
 fi
-cat "$result"
+unset auth
+if [[ "$(plutil -extract status raw "$result")" != "Accepted" ]]; then
+  echo "Notarization was not accepted. Inspect the submission in your developer account." >&2
+  plutil -extract id raw "$result" >&2 || true
+  exit 1
+fi
 xcrun stapler staple "$stage/$target"
 xcrun stapler validate "$stage/$target"
 if [[ "$target" == *.app ]]; then
   spctl --assess --type execute --verbose=4 "$stage/$target"
   # A ZIP can't be stapled. Rebuild it with the stapled app inside.
   rm "$stage/$archive"
-  ditto -c -k --keepParent "$stage/$target" "$stage/$archive"
+  ditto -c -k --norsrc --noextattr --keepParent "$stage/$target" "$stage/$archive"
   ditto "$stage/$target" "build/$target"
   rm -f build/KerbSwitch.dmg
 else

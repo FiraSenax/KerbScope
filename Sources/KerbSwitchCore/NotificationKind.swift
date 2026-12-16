@@ -2,10 +2,12 @@ import Foundation
 
 /// No credential, cache name or command output is part of a notification.
 public enum NotificationKind: String, CaseIterable, Sendable {
-    case expiry, preferredSwitch, entraDefault, automaticFailure, temporaryEnded, sapBlocked
+    case expiry, preferredSwitch, entraDefault, automaticFailure, temporaryEnded, launchBlocked
 
     public var preferenceKey: String {
-        self == .expiry ? "expiryNotifications" : "notifications.\(rawValue)"
+        // Keep the existing opt-in when upgrading from the single-client launcher.
+        if self == .launchBlocked { return "notifications.sapBlocked" }
+        return self == .expiry ? "expiryNotifications" : "notifications.\(rawValue)"
     }
 
     public var identifier: String { "event.\(rawValue)" }
@@ -17,7 +19,7 @@ public enum NotificationKind: String, CaseIterable, Sendable {
         case .entraDefault: return "Microsoft Entra became the default"
         case .automaticFailure: return "Automatic switch failed"
         case .temporaryEnded: return "Temporary switch ended"
-        case .sapBlocked: return "SAP GUI launch blocked"
+        case .launchBlocked: return "Application launch blocked"
         }
     }
 
@@ -28,7 +30,7 @@ public enum NotificationKind: String, CaseIterable, Sendable {
         case .entraDefault: return "KerbSwitch detected a change to the Entra ticket. Check the current default in the menu."
         case .automaticFailure: return "KerbSwitch could not confirm the requested default. Check Switching Status."
         case .temporaryEnded: return "The temporary selection has ended. Check your current ticket in KerbSwitch."
-        case .sapBlocked: return "The ticket check did not pass. Review your selection in KerbSwitch."
+        case .launchBlocked: return "Check the application and ticket selection in KerbSwitch."
         }
     }
 }
@@ -36,7 +38,8 @@ public enum NotificationKind: String, CaseIterable, Sendable {
 public extension Credential {
     /// Re-read the default after kswitch. A cache can be replaced during renewal.
     func isConfirmedDefault(in tickets: [Credential], at date: Date) -> Bool {
-        guard let current = tickets.first(where: \.isDefault) else { return false }
+        guard Credential.isConsistentSnapshot(tickets),
+              let current = tickets.first(where: \.isDefault) else { return false }
         return current.cacheName == cacheName && current.rawPrincipal == rawPrincipal && current.isValid(at: date)
     }
 }

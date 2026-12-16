@@ -1,0 +1,84 @@
+import Darwin
+import Foundation
+
+enum KerberosCommand {
+    case list, select(String)
+
+    func run() throws -> String {
+        let process = Process()
+        switch self {
+        case .list:
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/klist")
+            process.arguments = ["--list-all", "--json"]
+        case .select(let cache):
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/kswitch")
+            process.arguments = ["--cache=\(cache)"]
+        }
+        return try run(process)
+    }
+
+    private var failure: KerberosError {
+        switch self {
+        case .list: return .readFailed
+        case .select: return .switchFailed
+        }
+    }
+
+    /// Poll both pipes under one deadline, including the wait after EOF. Never
+    /// retain stderr or let a full pipe block the other stream.
+    func run(_ process: Process, timeout: TimeInterval = 5, byteLimit: Int = 1_048_576) throws -> String {
+        let output = Pipe(), errors = Pipe()
+        process.standardOutput = output
+        process.standardError = errors
+        process.standardInput = FileHandle.nullDevice
+        let finished = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in finished.signal() }
+        let deadline = DispatchTime.now() + timeout
+        do { try process.run() } catch { throw failure }
+        defer {
+            if process.isRunning { process.terminate() }
+            try? output.fileHandleForReading.close()
+            try? errors.fileHandleForReading.close()
+        }
+
+        var streams = [output, errors].map {
+            pollfd(fd: $0.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)
+        }
+        var buffer = [UInt8](repeating: 0, count: 8192)
+        var stdout = Data()
+        var bytes = 0
+        while streams.contains(where: { $0.fd >= 0 }) {
+            let now = DispatchTime.now()
+            guard now < deadline else { throw KerberosError.timedOut }
+            let remaining = (deadline.uptimeNanoseconds - now.uptimeNanoseconds) / 1_000_000
+            let ready = poll(&streams, 2, Int32(max(remaining, 1)))
+            if ready < 0 {
+                if errno == EINTR { continue }
+                throw failure
+            }
+            for i in streams.indices where streams[i].revents != 0 {
+                let count = read(streams[i].fd, &buffer, buffer.count)
+                if count < 0 {
+                    if errno == EINTR { continue }
+                    throw failure
+                }
+                if count == 0 {
+                    streams[i].fd = -1
+                    continue
+                }
+                bytes += count
+                guard bytes <= byteLimit else { throw KerberosError.outputTooLarge }
+                if i == 0 { stdout.append(contentsOf: buffer.prefix(count)) }
+            }
+        }
+        guard finished.wait(timeout: deadline) == .success else { throw KerberosError.timedOut }
+        guard process.terminationReason == .exit, let text = String(data: stdout, encoding: .utf8) else {
+            throw failure
+        }
+        // Heimdal may exit 1 with no output when there are no tickets. An
+        // error on stderr or an incomplete list is never evidence of that.
+        if case .list = self, process.terminationStatus == 1, bytes == 0 { return "" }
+        guard process.terminationStatus == 0, bytes == stdout.count else { throw failure }
+        return text
+    }
+}

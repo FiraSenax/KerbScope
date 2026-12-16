@@ -2,87 +2,138 @@
 
 # KerbSwitch
 
-A tiny macOS menu bar app that shows your Kerberos tickets and lets you choose
-which one is the **default credential**, and keeps it that way.
+KerbSwitch is a macOS menu bar app for investigating Kerberos sign-in issues
+and choosing a default credential cache. It uses the system Kerberos tools
+under your account. No password or administrator access is required.
 
-## Why
+## Why the default matters
 
-With Microsoft Entra Platform SSO (Company Portal SSO extension), a Mac often
-holds two Kerberos TGTs:
+A Mac using Microsoft Entra Platform SSO can hold both cloud and on-premises
+tickets. The available tickets depend on the organization's [Platform SSO
+configuration](https://learn.microsoft.com/en-us/entra/identity/devices/device-join-macos-platform-single-sign-on-kerberos-configuration).
+For example, the same person might see these two identities.
 
 ```
-* jane.doe\@example.com@KERBEROS.MICROSOFTONLINE.COM   <- default (Entra, cloud)
-  JDOE@CORP.EXAMPLE.COM                                 <- on-prem Active Directory
+* jane.doe\@example.com@KERBEROS.MICROSOFTONLINE.COM
+  JDOE@CORP.EXAMPLE.COM
 ```
 
-Browsers pick the right ticket by themselves, but many tools only use the
-**default** credential cache: GSSAPI/SNC clients for desktop apps, command-line
-tools, database and ERP clients. With the Entra ticket as default, they ask the
-cloud KDC for a service ticket for an SPN that only exists in the on-prem realm,
-and single sign-on fails.
-
-The manual fix is `kswitch` or Ticket Viewer's "Set as Default", but macOS
-puts the Entra ticket back as default on every login or ticket renewal.
-KerbSwitch does that switch for you.
-
-## Features
-
-- Menu bar list of all credential caches with expiry; the default is checked
-- Click a ticket to make it the default (same as `kswitch`)
-- **Preferred realm** + **Keep preferred realm as default**: re-applies your
-  choice every 30 s and after wake/unlock, so renewals don't break SSO
-- Warning icon when the preferred realm is available but not default
-- **Switch Temporarily** for 15, 30 or 60 minutes, with **Return Now** to end early
-- **Settings…** with six optional macOS alerts and a test notification
-- **Switching Status** explains missing or expired tickets and offers **Check Again**
-- **SAP GUI** checks your preferred ticket before opening SAP GUI for Java
-- Launch at login (via `SMAppService`)
-- CLI mode for scripts: `KerbSwitch.app/Contents/MacOS/KerbSwitch --ensure CORP.EXAMPLE.COM`
-- Ticket selection uses the local macOS commands `/usr/bin/klist --list-all --json`
-  and `/usr/bin/kswitch --cache=…`. KerbSwitch needs no passwords or administrator access.
+Some applications rely on the default cache. Others select a ticket themselves,
+retain a session or use another sign-in method. When access fails after a
+network change, wake or renewal, record the default before changing it.
 
 ## Install
 
 Requires macOS 13 or later on Apple silicon or Intel.
 
-1. Open `KerbSwitch.dmg` from [Releases](https://github.com/FiraSenax/kerbswitch/releases)
-   and drag KerbSwitch into Applications. You can also extract `KerbSwitch.zip`
-   and move the app there.
-2. Launch KerbSwitch from Applications. Look for the three dog heads in the menu
-   bar. A slash means no tickets are available. An exclamation mark warns that a
-   valid ticket for your preferred realm is available but isn't the default.
-3. Choose your on-prem ticket. To keep it selected across logins, enable
-   **Keep preferred realm as default** and **Launch at login**.
+1. Open a published disk image from [Releases](https://github.com/FiraSenax/kerbswitch/releases)
+   and drag KerbSwitch into Applications, or extract the ZIP and move the app there.
+2. Launch KerbSwitch and look for the three dog heads in the menu bar.
+   A slash indicates no tickets. An exclamation mark indicates a problem with
+   the current selection, a failed check or an ambiguous state.
+3. Choose **Start Read-Only Diagnostics…** to investigate an issue. To select a
+   ticket instead, click a valid entry in the menu.
 
-After the default changes, restart apps that cache the ticket or the
-credential they derived from it.
+## Investigate a hybrid Mac
 
-## Open SAP GUI with the right ticket
+**Start Read-Only Diagnostics…** pauses automatic, manual, temporary and
+application-triggered changes in KerbSwitch. **Closing the window keeps the
+pause in effect**, including on the next launch. Use **Resume Switching…**
+to reapply your preferences and any pending temporary return.
 
-If you have both Entra and on-premises tickets, start with the realm your
-SAP system uses for SSO. The [SAP Community walkthrough](https://community.sap.com/t5/technology-blog-posts-by-members/setting-the-default-kerberos-credential-in-macbook-credential-cache/ba-p/14306359)
-describes this setup.
+- Compare valid and total counts for Entra, other realms and your preferred
+  realm. The categories can overlap. “Other” includes every non-Entra realm.
+  Confirm which one belongs to your organization.
+- Check **Running clients** for recognized applications and helpers. Only
+  their display names appear locally. A process match cannot establish
+  which credentials are in use.
+- **Capture** records a fresh observation. The timeline includes initial
+  state, changes to the default or expiry, wake, session activation,
+  recognized clients starting or exiting during the pause, network changes,
+  available VPN configuration events and the results of earlier switches. Connection events are timing hints. They cannot identify a cause.
+- Read-only mode checks every 15 seconds. Short changes can be missed.
+  Notifications from the macOS dynamic store vary by VPN provider. A
+  follow-up check runs about ten seconds after an environment event.
+- **Export Report…** saves counts, categories, mode, relative times and
+  the number of recognized running clients to a text file you choose.
+  Account names, realm names, application names, cache IDs, paths, network
+  addresses and raw command errors are excluded. Review it before sharing.
+  The last 80 events stay in memory. **Clear** discards this history.
 
-1. In **Preferred realm**, choose the realm used by SAP, such as `CORP.EXAMPLE.COM`.
-   Clicking a ticket in the main menu also updates this preference.
-2. Choose **SAP GUI → Open SAP GUI**. The first time, select your SAP GUI for
-   Java app, usually under **Applications → SAP Clients**. KerbSwitch remembers
-   the location. Use **Choose SAP GUI…** to change it.
-3. KerbSwitch checks the current default, switches if needed and verifies
-   the selected cache and account before opening SAP GUI. This works even
-   with automatic switching off. The new default stays in effect for other
-   apps too. Launches from Finder or the Dock skip this check.
+Opening the menu displays the last completed observation. **Check Again** is
+a fresh read. Other software can still change the default. For the earliest
+possible observation use the standalone command below before starting a
+configured menu app.
 
-For missing or expired tickets, the alert offers **Open Ticket Viewer**.
-If a temporary switch conflicts, use **Return Now** or wait for it to end.
-When several valid tickets match and none is the default, choose one in
-the main menu first. In this case automatic switching waits for your
-choice and the `--ensure` command exits with an error.
+## Command line
 
-If KerbSwitch detects a running SAP GUI or Secure Login Client, it warns
-that SAP may still be using an earlier ticket. It cannot inspect their
-internal caches or confirm an SAP sign-in. To start fresh, cancel, save
-your work, quit both apps and retry from KerbSwitch.
+```bash
+KS="/Applications/KerbSwitch.app/Contents/MacOS/KerbSwitch"
+"$KS" --diagnose
+"$KS" --diagnose CORP.EXAMPLE.COM
+```
+
+Both commands make one read and exit without starting the menu app or
+running a switch. The optional argument compares a realm without storing
+it. Exit 0 means the list was read, even if it is empty. Exit 1 indicates
+an unreadable or inconsistent list. The report never echoes the argument.
+
+- `--read-only` starts the menu app with switching paused before the first
+  observation. If it is already open, use the menu to pause it.
+- `--ensure CORP.EXAMPLE.COM` can change the default. Exit 0 requires a
+  confirmed valid default in that realm. Missing, expired or ambiguous
+  choices, failed verification and a read-only pause cause exit 1. An
+  already active valid account in the requested realm satisfies this
+  realm-level check. Verify the actual account separately.
+- `--help` prints usage. Invalid options and missing arguments exit 64.
+  A realm passed on the command line can appear in local process listings
+  or shell history. Use the menu for sensitive values.
+
+## Choose a default
+
+Click a valid ticket to set the default and remember its realm. **Preferred
+realm** configures the realm separately. **Keep preferred realm as default**
+checks about every 30 seconds, after session activation and when the system
+signals a network change. **Launch at login** starts KerbSwitch with your
+user session. **Switching Status** explains the current decision.
+
+Switches use `/usr/bin/kswitch`. KerbSwitch re-reads `/usr/bin/klist` and
+checks the cache, principal and expiry before confirming a change. If a
+record is incomplete or contradictory, the app pauses that operation.
+If multiple valid tickets match and none is active, select the intended
+account explicitly. KerbSwitch cannot issue or renew a ticket.
+
+## Open an application with a checked ticket
+
+1. Set the preferred realm for the service and open **Applications**.
+2. Choose Safari, Google Chrome, Microsoft Edge, Firefox, Windows App or
+   SAP GUI. Use **Add Application…** for another signed local application.
+   The first launch asks you to review the path, signed identifier and
+   publisher. Applications must be installed locally under Applications or
+   the supported macOS system directories.
+3. KerbSwitch verifies the publisher and installation, warns about a
+   running client and checks the ticket before opening the app. A launch
+   can switch the default even when periodic switching is off. If several
+   valid accounts match, confirm the active account or cancel and select
+   the intended one in the menu.
+4. Verify the sign-in inside the client. A changed default also affects
+   other applications and remains in effect if macOS cannot open the app.
+   Launches from Finder and the Dock bypass KerbSwitch.
+
+**Choose Installation** changes a built-in selection. **Forget Application**
+removes an approval. Built-in profiles stay in the menu. A stored path
+from 0.3.0 must pass the new verification and approval before use. The
+local preference contains the approved path, bundle identifier and signing
+team. A signed update with the same identity can be used after revalidation.
+
+### Example with SAP GUI for Java and Secure Login Client
+
+Choose the realm configured for the service, then **Applications → SAP GUI**.
+The app checks for a running GUI and Secure Login Client (SLC) before
+proceeding. A warning means an existing session might still be in use.
+KerbSwitch neither closes clients nor inspects their internal caches. Check
+the actual SNC sign-in in the client. For background, see the [SAP Community
+example](https://community.sap.com/t5/technology-blog-posts-by-members/setting-the-default-kerberos-credential-in-macbook-credential-cache/ba-p/14306359).
 
 ## Temporary switches
 
@@ -93,7 +144,7 @@ then resumes the preferred realm. In manual mode it restores the previous
 ticket if still valid and the temporary ticket is still the default.
 A normal click on a ticket ends the timer and saves the new preference.
 
-The timer stores cache identifiers and a deadline in local preferences so
+The timer stores cache identifiers, account comparison hashes and a deadline in local preferences so
 it can resume after a restart. KerbSwitch checks the deadline on wake and
 launch. It must be running to switch tickets.
 
@@ -111,15 +162,14 @@ Settings** to allow notifications for KerbSwitch.
 | Alert | When it appears |
 | --- | --- |
 | Kerberos ticket expiring soon | Ten minutes before the valid default ticket expires, or immediately if less time remains. Switching or renewing updates the pending warning. |
-| Preferred ticket selected | After KerbSwitch verifies a change to the preferred non-Entra ticket, including before an SAP GUI launch. |
+| Preferred ticket selected | After KerbSwitch verifies a change to the preferred non-Entra ticket, including before an application launch. |
 | Microsoft Entra became the default | When a check detects a change from another realm to Entra outside KerbSwitch, even if automatic switching immediately corrects it. The first observation establishes a baseline. |
 | Automatic switch failed | Once per problem, including a missing, expired or ambiguous target or a switch that could not be verified. Recovery resets the alert. |
 | Temporary switch ended | When a temporary selection ends, including early returns. The previous ticket may be unavailable. |
-| SAP GUI launch blocked | When the Kerberos check prevents opening SAP GUI. Cancelling the app picker or the running-client warning stays silent. |
+| Application launch blocked | When an application or ticket check fails, or macOS cannot open the app. Cancelling the app picker or the running-client warning stays silent. |
 
 Alerts are local and omit account names, realm names, cache identifiers
-and command output. Event alerts require KerbSwitch to be running. SAP
-sign-in must be verified inside SAP GUI.
+and command output. Event alerts require KerbSwitch to be running. The launch alert preserves the previous SAP-specific opt-in.
 
 ## Build and test
 
@@ -130,7 +180,8 @@ Python wheels into `build/dmg-env` and runs without Finder automation.
 ```bash
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 swift test
-scripts/build-app.sh 0.1.0
+python3 -I scripts/test-release.py
+scripts/build-app.sh 0.4.0
 scripts/build-dmg.sh
 scripts/verify.sh
 ```
@@ -158,7 +209,9 @@ The second covers the signed disk image containing that same stapled app.
 ```bash
 export SIGN_ID="Developer ID Application: Your Name (TEAMID)"
 export NOTARY_PROFILE=KerbSwitch
-scripts/build-app.sh 0.1.0
+export APPLE_TEAM_ID="YOURTEAMID"
+export EXPECTED_VERSION="0.4.0"
+scripts/build-app.sh "$EXPECTED_VERSION"
 scripts/notarize.sh app
 scripts/build-dmg.sh
 scripts/notarize.sh dmg
@@ -167,6 +220,9 @@ scripts/verify.sh --notarized
 
 ## GitHub Actions
 
+Read the [release security guide](docs/release-security.md) first. It covers
+the separate build and signing jobs, local tests and disabled rule templates.
+Signed builds require the tested commit to be the current tip of `main`.
 Pull requests, pushes to `main` and regular manual runs produce test artifacts.
 Configure these six secrets in the **release-signing** environment for
 distribution builds. Restrict its deployment branches and tags to `main` and
@@ -182,7 +238,7 @@ trusted release tags (`v*`).
 | `APPLE_APP_PASSWORD` | App-specific password for notarization |
 
 For a full rehearsal, run **Build KerbSwitch** on `main` with **Sign and
-notarize** enabled. Optionally enter a version such as `0.2.0` to identify
+notarize** enabled. Optionally enter a version such as `0.4.0` to identify
 the test build. This uploads artifacts to the workflow run only. Pushing
 a tag such as `v1.2.3` publishes a GitHub Release after Apple accepts both
 submissions, the tickets are stapled and verified, and Gatekeeper accepts

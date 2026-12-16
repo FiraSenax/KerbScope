@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="${1:-0.1.0}"
+VERSION="${1:-0.4.0}"
 BUNDLE_ID="${BUNDLE_ID:-io.github.kerbswitch}"
 if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
   echo "Expected a numeric version like 1.2.3" >&2
@@ -41,6 +41,6 @@ else
   codesign --force --options runtime --sign - "$APP"
 fi
 codesign --verify --strict --verbose=2 "$APP"
-ditto -c -k --keepParent "$APP" build/KerbSwitch.zip
+ditto -c -k --norsrc --noextattr --keepParent "$APP" build/KerbSwitch.zip
 ditto "$APP" build/KerbSwitch.app
 echo "Built build/KerbSwitch.app and build/KerbSwitch.zip ($VERSION)"
