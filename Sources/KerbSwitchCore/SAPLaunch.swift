@@ -36,10 +36,7 @@ public enum SAPLaunch {
 
         try setDefault(target)
         // Ticket renewal or another process may have changed the default meanwhile.
-        let confirmed = try list().first(where: \.isDefault)
-        guard let confirmed, confirmed.cacheName == target.cacheName,
-              confirmed.rawPrincipal == target.rawPrincipal, confirmed.isValid(at: now())
-        else { throw Issue.notConfirmed }
+        guard try target.isConfirmedDefault(in: list(), at: now()) else { throw Issue.notConfirmed }
         return true
     }
 }

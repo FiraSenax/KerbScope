@@ -33,7 +33,7 @@ KerbSwitch does that switch for you.
   choice every 30 s and after wake/unlock, so renewals don't break SSO
 - Warning icon when the preferred realm is available but not default
 - **Switch Temporarily** for 15, 30 or 60 minutes, with **Return Now** to end early
-- Optional local expiry notifications for the default ticket
+- **Settings…** with six optional macOS alerts and a test notification
 - **Switching Status** explains missing or expired tickets and offers **Check Again**
 - **SAP GUI** checks your preferred ticket before opening SAP GUI for Java
 - Launch at login (via `SMAppService`)
@@ -84,7 +84,7 @@ that SAP may still be using an earlier ticket. It cannot inspect their
 internal caches or confirm an SAP sign-in. To start fresh, cancel, save
 your work, quit both apps and retry from KerbSwitch.
 
-## Temporary switches and reminders
+## Temporary switches
 
 Choose **Switch Temporarily**, a valid ticket and a duration. The preferred
 realm stays unchanged. KerbSwitch keeps that specific cache selected until
@@ -97,10 +97,29 @@ The timer stores cache identifiers and a deadline in local preferences so
 it can resume after a restart. KerbSwitch checks the deadline on wake and
 launch. It must be running to switch tickets.
 
-Enable **Warn 10 minutes before expiry** to request macOS notifications.
-If the current ticket has less than ten minutes left, the first warning
-is immediate. The notification omits usernames and realm names. Switching
-or renewing tickets updates the scheduled warning.
+## Notifications
+
+Open **Settings…** in the menu bar and enable the alerts you want. New
+alerts are off by default. Upgrading preserves your expiry setting, which is also
+available as **Warn 10 minutes before expiry** in the main menu.
+
+Use **Send Test Notification** to check delivery without changing tickets
+or alert preferences. macOS can ask for permission on the first test or
+when you enable an alert. If permission is denied, use **Open System
+Settings** to allow notifications for KerbSwitch.
+
+| Alert | When it appears |
+| --- | --- |
+| Kerberos ticket expiring soon | Ten minutes before the valid default ticket expires, or immediately if less time remains. Switching or renewing updates the pending warning. |
+| Preferred ticket selected | After KerbSwitch verifies a change to the preferred non-Entra ticket, including before an SAP GUI launch. |
+| Microsoft Entra became the default | When a check detects a change from another realm to Entra outside KerbSwitch, even if automatic switching immediately corrects it. The first observation establishes a baseline. |
+| Automatic switch failed | Once per problem, including a missing, expired or ambiguous target or a switch that could not be verified. Recovery resets the alert. |
+| Temporary switch ended | When a temporary selection ends, including early returns. The previous ticket may be unavailable. |
+| SAP GUI launch blocked | When the Kerberos check prevents opening SAP GUI. Cancelling the app picker or the running-client warning stays silent. |
+
+Alerts are local and omit account names, realm names, cache identifiers
+and command output. Event alerts require KerbSwitch to be running. SAP
+sign-in must be verified inside SAP GUI.
 
 ## Build and test
 

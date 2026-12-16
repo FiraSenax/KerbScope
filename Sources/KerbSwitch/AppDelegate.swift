@@ -15,7 +15,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastError: String?
     private var lastAutoSwitch: (Date, String)?
     private let defaults = UserDefaults.standard
-    private let notifications = ExpiryNotifications()
+    private let notifications = AppNotifications()
+    private var events = SwitchEvents()
+    private lazy var settings = SettingsWindow(notifications: notifications) { [weak self] in
+        self?.tick()
+    }
     private lazy var sapGUI = SAPGUI(defaults: defaults)
     private var returnWarning: String?
 
@@ -63,7 +67,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func scheduleTimer() {
         timer?.invalidate()
         let current = temporary
-        let interval: TimeInterval = autoSwitch || current != nil || notifications.isEnabled ? 30 : 120
+        let monitoring = notifications.isEnabled(.expiry) || notifications.isEnabled(.entraDefault)
+        let interval: TimeInterval = autoSwitch || current != nil || monitoring ? 30 : 120
         // Use the deadline itself for the final tick, even during menu tracking.
         let remaining = current?.expiresAt.timeIntervalSinceNow ?? interval
         let next = Timer(timeInterval: remaining > 0 ? min(interval, remaining) : interval,
@@ -82,21 +87,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func tick() { _ = refresh() }
 
+    private func notify(_ event: NotificationKind?) {
+        if let event { notifications.post(event) }
+    }
+
     private func plan(for credentials: [Credential], at now: Date) -> SwitchPlan {
         SwitchPlan.evaluate(credentials, preferredRealm: preferredRealm, autoSwitch: autoSwitch,
                             temporary: temporary, now: now)
     }
 
     /// Keep a single snapshot for the icon, notification and open menu.
-    private func refresh(endTemporary: Bool = false) -> [Credential] {
+    private func refresh(endTemporary: Bool = false, intentional: Bool = false) -> [Credential] {
         var credentials: [Credential] = []
+        let hadTemporary = temporary != nil
+        var failed = false
         defer {
+            if hadTemporary && temporary == nil { notify(.temporaryEnded) }
+            notify(events.automaticCheck(failed: failed && notifications.isEnabled(.automaticFailure)))
             notifications.update(credentials.first(where: \.isDefault))
             updateIcon(credentials)
             scheduleTimer()
         }
         do {
             credentials = try Kerberos.list()
+            notify(events.observe(credentials, intentional: intentional))
             let now = Date()
             var target: Credential?
             var decision = plan(for: credentials, at: now)
@@ -107,6 +121,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     target = current.previousDefault(in: credentials, at: now)
                     if target == nil && credentials.contains(where: { $0.isDefault && $0.cacheName == current.cacheName }) {
                         returnWarning = "The original ticket is unavailable. Choose a valid ticket."
+                        failed = true
                     }
                 }
                 // Save an early return as due, so a failed manual restore can be retried.
@@ -120,18 +135,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             switch decision {
             case .switchToPreferred(let c), .switchToTemporary(let c): target = c
+            case .preferredMissing, .preferredExpired, .preferredAmbiguous, .noTickets:
+                failed = autoSwitch && preferredRealm != nil
             default: break
             }
             if let target {
                 try Kerberos.setDefault(target)
+                credentials = try Kerberos.list()
+                notify(events.observe(credentials, intentional: true))
+                guard target.isConfirmedDefault(in: credentials, at: Date()) else {
+                    lastError = "Automatic switch could not be verified. Check your tickets."
+                    failed = true
+                    return credentials
+                }
                 if decision == .idle { temporary = nil }
                 lastAutoSwitch = (now, target.principal)
                 returnWarning = nil
-                credentials = try Kerberos.list()
+                if case .switchToPreferred = decision, !intentional {
+                    notify(SwitchEvents.preferredSwitch(realm: target.realm))
+                }
             }
             lastError = nil
         } catch {
             lastError = error.localizedDescription
+            failed = autoSwitch || hadTemporary
         }
         return credentials
     }
@@ -234,8 +261,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(statusMenu(creds, now: now, timeFmt: timeFmt))
         menu.addItem(.separator())
+        menu.addItem(action("Settings…", #selector(showSettings), key: ","))
         let alerts = action("Warn 10 minutes before expiry", #selector(toggleNotifications))
-        alerts.state = notifications.isEnabled ? .on : .off
+        alerts.state = notifications.isEnabled(.expiry) ? .on : .off
         menu.addItem(alerts)
         if let message = notifications.statusMessage { menu.addItem(disabled(message)) }
 
@@ -374,11 +402,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 temporary = TemporarySwitch(cacheName: cache, expiresAt: min(deadline, c.expires ?? deadline),
                                             returnCacheName: previous?.cacheName)
             } else {
+                if temporary != nil { notify(.temporaryEnded) }
                 temporary = nil
                 preferredRealm = c.realm
             }
             returnWarning = nil
-            tick()
+            let updated = refresh(intentional: true)
+            if minutes == nil, !c.isDefault, c.isConfirmedDefault(in: updated, at: Date()) {
+                notify(SwitchEvents.preferredSwitch(realm: c.realm))
+            }
         } catch {
             lastError = error.localizedDescription
             showError(error)
@@ -387,9 +419,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func returnNow() { _ = refresh(endTemporary: true) }
     @objc private func checkAgain() { tick() }
+    @objc private func showSettings() { settings.show() }
 
     @objc private func toggleNotifications() {
-        notifications.toggle()
+        notifications.setEnabled(!notifications.isEnabled(.expiry), for: .expiry)
         tick()
     }
 
@@ -426,10 +459,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let switched = try SAPLaunch.prepare(preferredRealm: preferredRealm, temporary: temporary,
                                                  list: Kerberos.list, setDefault: Kerberos.setDefault)
             openApplication(url)
-            if switched { tick() }
+            if switched {
+                notify(SwitchEvents.preferredSwitch(realm: preferredRealm))
+                _ = refresh(intentional: true)
+            }
         } catch let issue as SAPLaunch.Issue {
+            notify(.sapBlocked)
             showSAPIssue(issue)
         } catch {
+            notify(.sapBlocked)
             showError(error)
         }
     }
