@@ -19,19 +19,19 @@ esac
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
-DMG="KerbSwitch.dmg"
-rm -f "build/$DMG" build/SHA256SUMS.txt{,.sig} build/KerbSwitch.cdx.json \
+DMG="KerbScope.dmg"
+rm -f "build/$DMG" build/SHA256SUMS.txt{,.sig} build/KerbScope.cdx.json \
   build/SOURCE_COMMIT.txt build/THIRD_PARTY_LICENSES.txt build/appcast.xml
 
 cp -X build/Installer.png build/Installer@2x.png "$STAGE/"
-ditto -x -k build/KerbSwitch.zip "$STAGE"
+ditto -x -k build/KerbScope.zip "$STAGE"
 cd "$STAGE"
-/usr/bin/codesign --verify --strict KerbSwitch.app
-"$ROOT/build/dmg-env/bin/dmgbuild" -s "$ROOT/Resources/Installer/dmg.json" KerbSwitch "$DMG"
+/usr/bin/codesign --verify --strict KerbScope.app
+"$ROOT/build/dmg-env/bin/dmgbuild" -s "$ROOT/Resources/Installer/dmg.json" KerbScope "$DMG"
 hdiutil verify "$DMG"
 
 if [[ "${SIGN_ID:--}" != "-" ]]; then
-  bundle_id="$(plutil -extract CFBundleIdentifier raw KerbSwitch.app/Contents/Info.plist)"
+  bundle_id="$(plutil -extract CFBundleIdentifier raw KerbScope.app/Contents/Info.plist)"
   /usr/bin/codesign --force --timestamp --identifier "$bundle_id.dmg" --sign "$SIGN_ID" \
     ${SIGN_KEYCHAIN:+--keychain "$SIGN_KEYCHAIN"} "$DMG"
   /usr/bin/codesign --verify --verbose=2 "$DMG"

@@ -4,8 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 case "${1:-app}" in
-  app) archive=KerbSwitch.zip; target=KerbSwitch.app ;;
-  dmg) archive=KerbSwitch.dmg; target=KerbSwitch.dmg ;;
+  app) archive=KerbScope.zip; target=KerbScope.app ;;
+  dmg) archive=KerbScope.dmg; target=KerbScope.dmg ;;
   *) echo "Usage: $0 [app|dmg]" >&2; exit 2 ;;
 esac
 if [[ -n "${NOTARY_PROFILE:-}" ]]; then
@@ -48,7 +48,7 @@ if [[ "$target" == *.app ]]; then
   rm "$stage/$archive"
   ditto -c -k --norsrc --noextattr --keepParent "$stage/$target" "$stage/$archive"
   ditto "$stage/$target" "build/$target"
-  rm -f build/KerbSwitch.dmg
+  rm -f build/KerbScope.dmg
 else
   spctl --assess --type open --context context:primary-signature --verbose=4 "$stage/$target"
 fi

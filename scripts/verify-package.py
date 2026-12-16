@@ -11,11 +11,11 @@ import subprocess  # nosec B404 # Run system verification tools with argument li
 import zipfile
 from pathlib import Path
 
-APP = "KerbSwitch.app"
+APP = "KerbScope.app"
 BUNDLE_ID = "io.github.kerbswitch"
 VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 FILES = {
-    "Contents/Info.plist", "Contents/MacOS/KerbSwitch", "Contents/Resources/AppIcon.icns",
+    "Contents/Info.plist", "Contents/MacOS/KerbScope", "Contents/Resources/AppIcon.icns",
     "Contents/_CodeSignature/CodeResources",
 }
 DIRS = {"Contents", "Contents/MacOS", "Contents/Resources", "Contents/_CodeSignature", "Contents/Frameworks"}
@@ -70,7 +70,7 @@ def check_update_policy(info, deny_list):
     for field in ("SUAutomaticallyUpdate", "SUAllowsKeyRotationBeforeExtraction", "SUAllowsPackageUpdates",
                   "SUSendsSystemProfile"):
         require(info.get(field) is False, f"Unexpected update option {field}.")
-    require(info.get("SUFeedURL") == "https://github.com/FiraSenax/kerbswitch/releases/latest/download/appcast.xml",
+    require(info.get("SUFeedURL") == "https://github.com/FiraSenax/KerbScope/releases/latest/download/appcast.xml",
             "Unexpected update feed.")
 
 
@@ -198,14 +198,14 @@ def check_app(app, files, version, team):
         info = plistlib.load(stream)
     version = version or info.get("CFBundleShortVersionString", "")
     require(isinstance(version, str) and VERSION.fullmatch(version), "Invalid version.")
-    commit = os.getenv("GITHUB_SHA") or info.get("KerbSwitchSourceCommit", "")
+    commit = os.getenv("GITHUB_SHA") or info.get("KerbScopeSourceCommit", "")
     require(isinstance(commit, str) and re.fullmatch("[0-9a-f]{40}", commit), "Invalid source revision.")
     template = plistlib.loads((ROOT / "Resources/Info.plist").read_bytes())
     template.update(CFBundleIdentifier=BUNDLE_ID, CFBundleVersion=version, CFBundleShortVersionString=version,
-                    KerbSwitchSourceCommit=commit)
+                    KerbScopeSourceCommit=commit)
     require(info == template, "Unexpected Info.plist values.")
     check_update_policy(info, (app / REVOCATIONS).read_bytes())
-    check_executable(app / "Contents/MacOS/KerbSwitch", app, BUNDLE_ID, team)
+    check_executable(app / "Contents/MacOS/KerbScope", app, BUNDLE_ID, team)
     framework = app / FRAMEWORK
     for binary, (target, identifier) in SPARKLE_CODE.items():
         check_executable(framework / binary, framework / target, identifier, team)

@@ -1,8 +1,8 @@
 <img src="Resources/AppIcon.png" width="112" alt="Cerberus with two switching arrows">
 
-# KerbSwitch
+# KerbScope
 
-KerbSwitch is a macOS menu bar app for investigating Kerberos sign-in issues
+KerbScope (formerly KerbSwitch) is a macOS menu bar app for investigating Kerberos and Platform SSO sign-in issues
 and choosing a default credential cache. It uses the system Kerberos tools
 under your account. No password or administrator access is required.
 
@@ -26,18 +26,27 @@ network change, wake or renewal, record the default before changing it.
 
 Requires macOS 13 or later on Apple silicon or Intel.
 
-1. Open a published disk image from [Releases](https://github.com/FiraSenax/kerbswitch/releases)
-   and drag KerbSwitch into Applications, or extract the ZIP and move the app there.
-2. Launch KerbSwitch and look for the three dog heads in the menu bar.
+**Upgrading from KerbSwitch?** The last public release under that name was
+0.4.0. Use a manual upgrade when the first KerbScope release becomes available.
+If you use **Launch at login**, disable it first. Quit the old app and move
+the old copy out of Applications. The new name means Finder can leave both
+copies in place. Keep your preferences. Both names use the existing bundle
+identifier `io.github.kerbswitch` and signing identity. Re-enable login launch
+in the new app if needed and update any paths in your scripts. Managed devices
+should follow their organization's software deployment process.
+
+1. Open a published disk image from [Releases](https://github.com/FiraSenax/KerbScope/releases)
+   and drag KerbScope into Applications, or extract the ZIP and move the app there.
+2. Launch KerbScope and look for the three dog heads in the menu bar.
    A slash indicates no tickets. An exclamation mark indicates a problem with
    the current selection, a failed check or an ambiguous state.
 3. Choose **Start Read-Only Diagnostics…** to investigate an issue. To select a
    ticket instead, click a valid entry in the menu.
 
-## Updates from 0.5.0 onward
+## Updates from 0.6.0 onward
 
-Install the first version with update support manually if you run 0.4.0
-or earlier. Release builds use [Sparkle](https://sparkle-project.org/) to
+The 0.5.0 rehearsal did not have a public release. Install KerbScope manually
+if you tested it. Release builds use [Sparkle](https://sparkle-project.org/) to
 check for stable versions daily. Review the update before installing it,
 or opt into **Download and install on quit** under **Settings… → Updates**.
 You can turn off scheduled checks or use **Check for Updates…** in the menu.
@@ -61,7 +70,7 @@ read-only diagnostics.
 - **Keys** shows available key fields, algorithms, shared key setting and
   change dates. Explicit public NIST P-256, P-384 and P-521 keys in canonical
   SubjectPublicKeyInfo format can show the public bytes and SHA-256 fingerprint.
-  Many Macs report only opaque references. KerbSwitch never treats these as
+  Many Macs report only opaque references. KerbScope never treats these as
   public keys or accesses private key material.
 - This view uses the diagnostic output of `/usr/bin/app-sso platform -s`.
   The format can change. If details are missing, check **System Settings →
@@ -73,9 +82,53 @@ read-only diagnostics.
 ## Investigate a hybrid Mac
 
 **Start Read-Only Diagnostics…** pauses automatic, manual, temporary and
-application-triggered changes in KerbSwitch. **Closing the window keeps the
+application-triggered changes in KerbScope. **Closing the window keeps the
 pause in effect**, including on the next launch. Use **Resume Switching…**
 to reapply your preferences and any pending temporary return.
+
+### Reproduce a problem
+
+1. In **Health**, check the default and ticket counts. Each row gives the next
+   step for that finding. The headline summarizes the available checks. A
+   green result cannot confirm sign-in inside a client.
+2. With sign-in working, use **Compare → Save Reference**. This saves the
+   current observations in memory. Repeat any optional checks you want to
+   compare after changing networks.
+3. Reproduce the issue in the affected app. Press **Control–Option–Command–M**
+   to flag the time from any application while diagnostics are paused, even
+   when the window is closed. **Mark Problem** in the window and menu also
+   works when another app owns the shortcut. Each marker requests a ticket
+   capture. A pending operation can delay it.
+4. In **Timeline**, filter for changes, markers, applications, network and
+   session events, or optional checks. Sleep, session deactivation and
+   markers are events without a fresh ticket measurement. In **Compare**,
+   inspect the differences or replace your reference. Clearing the history,
+   resuming switching or quitting removes the reference.
+5. In **Assistant**, select the symptom, such as **After wake** or **SAP GUI
+   or SLC**. The steps use the local observations and never perform a repair.
+
+### Optional checks
+
+Each check runs only when requested. A network or session change, wake,
+resuming switching or five minutes of elapsed time invalidates current
+results. The separate Platform SSO window offers more detail.
+
+- **Check SSO** reads the local macOS report and keeps only its status in
+  diagnostics.
+- **Check DNS** queries `_kerberos._udp` and `_kerberos._tcp` SRV records
+  for the preferred DNS realm. Only use this on a network where sharing
+  the realm with the configured DNS resolver is allowed. A `.local` realm
+  can use multicast DNS. The check counts records and never contacts the
+  advertised servers. An organization can also configure KDCs without SRV.
+- **Check clock** estimates the Mac's offset against the HTTPS Date header
+  from `www.apple.com`. Positive values mean the Mac appears ahead. This
+  comparison includes uncertainty for network delay and timestamp precision.
+  A possible one-minute difference warrants review. An estimated difference
+  of at least five minutes beyond uncertainty gets a stronger warning.
+  The domain controller's time and policy may differ. The app never changes
+  the system clock.
+
+### Reading and sharing observations
 
 - Compare valid and total counts for Entra, other realms and your preferred
   realm. The categories can overlap. “Other” includes every non-Entra realm.
@@ -94,7 +147,8 @@ to reapply your preferences and any pending temporary return.
   the number of recognized running clients to a text file you choose.
   Account names, realm names, application names, cache IDs, paths, network
   addresses and raw command errors are excluded. Review it before sharing.
-  The last 80 events stay in memory. **Clear** discards this history.
+  The report records when an optional check ran and omits its results.
+  The last 80 events stay in memory. **Clear…** discards this history.
 
 Opening the menu displays the last completed observation. **Check Again** is
 a fresh read. Other software can still change the default. For the earliest
@@ -104,7 +158,7 @@ configured menu app.
 ## Command line
 
 ```bash
-KS="/Applications/KerbSwitch.app/Contents/MacOS/KerbSwitch"
+KS="/Applications/KerbScope.app/Contents/MacOS/KerbScope"
 "$KS" --diagnose
 "$KS" --diagnose CORP.EXAMPLE.COM
 ```
@@ -130,14 +184,14 @@ an unreadable or inconsistent list. The report never echoes the argument.
 Click a valid ticket to set the default and remember its realm. **Preferred
 realm** configures the realm separately. **Keep preferred realm as default**
 checks about every 30 seconds, after session activation and when the system
-signals a network change. **Launch at login** starts KerbSwitch with your
+signals a network change. **Launch at login** starts KerbScope with your
 user session. **Switching Status** explains the current decision.
 
-Switches use `/usr/bin/kswitch`. KerbSwitch re-reads `/usr/bin/klist` and
+Switches use `/usr/bin/kswitch`. KerbScope re-reads `/usr/bin/klist` and
 checks the cache, principal and expiry before confirming a change. If a
 record is incomplete or contradictory, the app pauses that operation.
 If multiple valid tickets match and none is active, select the intended
-account explicitly. KerbSwitch cannot issue or renew a ticket.
+account explicitly. KerbScope cannot issue or renew a ticket.
 
 ## Open an application with a checked ticket
 
@@ -147,14 +201,14 @@ account explicitly. KerbSwitch cannot issue or renew a ticket.
    The first launch asks you to review the path, signed identifier and
    publisher. Applications must be installed locally under Applications or
    the supported macOS system directories.
-3. KerbSwitch verifies the publisher and installation, warns about a
+3. KerbScope verifies the publisher and installation, warns about a
    running client and checks the ticket before opening the app. A launch
    can switch the default even when periodic switching is off. If several
    valid accounts match, confirm the active account or cancel and select
    the intended one in the menu.
 4. Verify the sign-in inside the client. A changed default also affects
    other applications and remains in effect if macOS cannot open the app.
-   Launches from Finder and the Dock bypass KerbSwitch.
+   Launches from Finder and the Dock bypass KerbScope.
 
 **Choose Installation** changes a built-in selection. **Forget Application**
 removes an approval. Built-in profiles stay in the menu. A stored path
@@ -167,21 +221,21 @@ team. A signed update with the same identity can be used after revalidation.
 Choose the realm configured for the service, then **Applications → SAP GUI**.
 The app checks for a running GUI and Secure Login Client (SLC) before
 proceeding. A warning means an existing session might still be in use.
-KerbSwitch neither closes clients nor inspects their internal caches. Check
+KerbScope neither closes clients nor inspects their internal caches. Check
 the actual SNC sign-in in the client. For background, see the [SAP Community
 example](https://community.sap.com/t5/technology-blog-posts-by-members/setting-the-default-kerberos-credential-in-macbook-credential-cache/ba-p/14306359).
 
 ## Temporary switches
 
 Choose **Switch Temporarily**, a valid ticket and a duration. The preferred
-realm stays unchanged. KerbSwitch keeps that specific cache selected until
+realm stays unchanged. KerbScope keeps that specific cache selected until
 the timer ends or the ticket expires. With automatic switching enabled it
 then resumes the preferred realm. In manual mode it restores the previous
 ticket if still valid and the temporary ticket is still the default.
 A normal click on a ticket ends the timer and saves the new preference.
 
 The timer stores cache identifiers, account comparison hashes and a deadline in local preferences so
-it can resume after a restart. KerbSwitch checks the deadline on wake and
+it can resume after a restart. KerbScope checks the deadline on wake and
 launch. It must be running to switch tickets.
 
 ## Notifications
@@ -193,19 +247,19 @@ available as **Warn 10 minutes before expiry** in the main menu.
 Use **Send Test Notification** to check delivery without changing tickets
 or alert preferences. macOS can ask for permission on the first test or
 when you enable an alert. If permission is denied, use **Open System
-Settings** to allow notifications for KerbSwitch.
+Settings** to allow notifications for KerbScope.
 
 | Alert | When it appears |
 | --- | --- |
 | Kerberos ticket expiring soon | Ten minutes before the valid default ticket expires, or immediately if less time remains. Switching or renewing updates the pending warning. |
-| Preferred ticket selected | After KerbSwitch verifies a change to the preferred non-Entra ticket, including before an application launch. |
-| Microsoft Entra became the default | When a check detects a change from another realm to Entra outside KerbSwitch, even if automatic switching immediately corrects it. The first observation establishes a baseline. |
+| Preferred ticket selected | After KerbScope verifies a change to the preferred non-Entra ticket, including before an application launch. |
+| Microsoft Entra became the default | When a check detects a change from another realm to Entra outside KerbScope, even if automatic switching immediately corrects it. The first observation establishes a baseline. |
 | Automatic switch failed | Once per problem, including a missing, expired or ambiguous target or a switch that could not be verified. Recovery resets the alert. |
 | Temporary switch ended | When a temporary selection ends, including early returns. The previous ticket may be unavailable. |
 | Application launch blocked | When an application or ticket check fails, or macOS cannot open the app. Cancelling the app picker or the running-client warning stays silent. |
 
 Alerts are local and omit account names, realm names, cache identifiers
-and command output. Event alerts require KerbSwitch to be running. The launch alert preserves the previous SAP-specific opt-in.
+and command output. Event alerts require KerbScope to be running. The launch alert preserves the previous SAP-specific opt-in.
 
 ## Build and test
 
@@ -218,7 +272,7 @@ export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 swift test
 python3 -I scripts/test-release.py
 python3 -I scripts/test-sbom.py
-scripts/build-app.sh 0.5.0
+scripts/build-app.sh 0.6.0
 scripts/test-update.sh
 scripts/build-dmg.sh
 scripts/verify.sh
@@ -230,8 +284,8 @@ hardened runtime throughout. The scripts generate a universal
 binary, the icon set, a Retina disk image and a ZIP. Verification mounts the
 image read-only, checks the Applications link and both architectures, compares
 both copies of the app and writes `build/SHA256SUMS.txt`. It never launches
-KerbSwitch. Distribute the archives from `build/`. A cloud sync service may
-add Finder metadata to the loose `build/KerbSwitch.app` after signing.
+KerbScope. Distribute the archives from `build/`. A cloud sync service may
+add Finder metadata to the loose `build/KerbScope.app` after signing.
 
 ## Sign and notarize locally
 
@@ -240,7 +294,7 @@ keychain. Create a [notarytool profile](https://developer.apple.com/documentatio
 once. Enter the app-specific password at the prompt.
 
 ```bash
-xcrun notarytool store-credentials KerbSwitch --apple-id "you@example.com" --team-id "TEAMID"
+xcrun notarytool store-credentials KerbScope --apple-id "you@example.com" --team-id "TEAMID"
 ```
 
 Run these commands in order. The first submission covers the app in the ZIP.
@@ -248,9 +302,9 @@ The second covers the signed disk image containing that same stapled app.
 
 ```bash
 export SIGN_ID="Developer ID Application: Your Name (TEAMID)"
-export NOTARY_PROFILE=KerbSwitch
+export NOTARY_PROFILE=KerbScope
 export APPLE_TEAM_ID="YOURTEAMID"
-export EXPECTED_VERSION="0.5.0"
+export EXPECTED_VERSION="0.6.0"
 scripts/build-app.sh "$EXPECTED_VERSION"
 scripts/notarize.sh app
 scripts/build-dmg.sh
@@ -278,8 +332,8 @@ trusted release tags (`v*`).
 | `APPLE_APP_PASSWORD` | App-specific password for notarization |
 | `SPARKLE_PRIVATE_KEY` | Dedicated Sparkle Ed25519 signing key matching the public key in Info.plist |
 
-For a full rehearsal, run **Build KerbSwitch** on `main` with **Sign and
-notarize** enabled. Enter a version such as `0.5.0` and supply a public
+For a full rehearsal, run **Build KerbScope** on `main` with **Sign and
+notarize** enabled. Enter a version such as `0.6.0` and supply a public
 recipient certificate for an encrypted download. Without a recipient the
 workflow verifies the signed files and skips uploading them. Pushing
 a tag such as `v1.2.3` publishes a GitHub Release after Apple accepts both

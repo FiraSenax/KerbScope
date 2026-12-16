@@ -33,9 +33,9 @@ class RuntimeInventory(unittest.TestCase):
         self.notice.write_bytes(b"fixture notices")
         # Substitute the digest of the one synthetic file absent from a clean checkout.
         self.enterContext(patch.dict(SBOM["runtime"].__globals__, SPARKLE_LICENSE_SHA=SBOM["digest"](self.notice)))
-        self.info = {"CFBundleIdentifier": PACKAGE["BUNDLE_ID"], "CFBundleExecutable": "KerbSwitch",
+        self.info = {"CFBundleIdentifier": PACKAGE["BUNDLE_ID"], "CFBundleExecutable": "KerbScope",
                      "CFBundleShortVersionString": VERSION, "CFBundleVersion": VERSION,
-                     "KerbSwitchSourceCommit": COMMIT, "UnrelatedSetting": "must not appear in output"}
+                     "KerbScopeSourceCommit": COMMIT, "UnrelatedSetting": "must not appear in output"}
         self.framework = self.sdk / PACKAGE["SDK_FRAMEWORK"]
         for path, (target, identifier) in PACKAGE["SPARKLE_CODE"].items():
             binary = self.framework / path
@@ -52,17 +52,17 @@ class RuntimeInventory(unittest.TestCase):
 
     def pack(self):
         entries = PACKAGE["inventory"](PACKAGE["FILES"] | {"Contents/CodeResources"}, self.sdk)
-        with zipfile.ZipFile(self.build / "KerbSwitch.zip", "w") as archive:
+        with zipfile.ZipFile(self.build / "KerbScope.zip", "w") as archive:
             for name, (kind, content) in {"": (stat.S_IFDIR, b""), **entries}.items():
-                member = "KerbSwitch.app/" + name
+                member = "KerbScope.app/" + name
                 entry = zipfile.ZipInfo(member + ("/" if name and kind == stat.S_IFDIR else ""))
                 entry.external_attr = (kind | 0o755) << 16
                 if name == "Contents/Info.plist":
                     content = plistlib.dumps(self.info)
                 archive.writestr(entry, content if content is not None else f"signed {name}".encode())
-        (self.build / "KerbSwitch.dmg").write_bytes(b"verified image")
+        (self.build / "KerbScope.dmg").write_bytes(b"verified image")
         sums = "".join(f"{SBOM['digest'](self.build / name)}  {name}\n"
-                       for name in ("KerbSwitch.dmg", "KerbSwitch.zip"))
+                       for name in ("KerbScope.dmg", "KerbScope.zip"))
         (self.build / "SHA256SUMS.txt").write_text(sums)
 
     def generate(self, version=VERSION, commit=COMMIT, check=False):
@@ -74,7 +74,7 @@ class RuntimeInventory(unittest.TestCase):
         self.assertEqual(self.generate(check=True), bom)
         self.assertEqual((bom["bomFormat"], bom["specVersion"]), ("CycloneDX", "1.6"))
         app = bom["metadata"]["component"]
-        self.assertEqual((app["name"], app["version"]), ("KerbSwitch", VERSION))
+        self.assertEqual((app["name"], app["version"]), ("KerbScope", VERSION))
         sparkle, = bom["components"]
         self.assertEqual((sparkle["name"], sparkle["version"]), ("Sparkle", self.sparkle))
         self.assertEqual(bom["dependencies"][0], {"ref": app["bom-ref"], "dependsOn": [sparkle["bom-ref"]]})
@@ -84,12 +84,12 @@ class RuntimeInventory(unittest.TestCase):
         self.assertEqual(sparkle["externalReferences"][0]["hashes"][0]["content"], self.pin)
         shipped = {r["url"].split("/")[-1]: r["hashes"][0]["content"]
                    for r in app["externalReferences"] if r["type"] == "distribution"}
-        self.assertEqual(shipped, {n: SBOM["digest"](self.build / n) for n in ("KerbSwitch.zip", "KerbSwitch.dmg")})
+        self.assertEqual(shipped, {n: SBOM["digest"](self.build / n) for n in ("KerbScope.zip", "KerbScope.dmg")})
         components = [app, sparkle, *sparkle["components"]]
         self.assertEqual(len({c["bom-ref"] for c in components}), 6)
         for component in components:
             member = component["evidence"]["occurrences"][0]["location"]
-            expected = hashlib.sha256(f"signed {member.removeprefix('KerbSwitch.app/')}".encode()).hexdigest()
+            expected = hashlib.sha256(f"signed {member.removeprefix('KerbScope.app/')}".encode()).hexdigest()
             self.assertEqual(component["hashes"], [{"alg": "SHA-256", "content": expected}])
         for value in (str(self.root), str(ROOT), self.info["UnrelatedSetting"], "Bandit", "dmgbuild"):
             self.assertNotIn(value, self.output.read_text())
@@ -99,14 +99,14 @@ class RuntimeInventory(unittest.TestCase):
                                 (VERSION, ""), (VERSION, "a" * 39), (VERSION, "b" * 40)):
             with self.assertRaises(SystemExit):
                 self.generate(version, commit)
-        del self.info["KerbSwitchSourceCommit"]
+        del self.info["KerbScopeSourceCommit"]
         self.pack()
         with self.assertRaises(SystemExit):
             self.generate()
         self.assertFalse(self.output.exists())
 
     def test_changed_artifacts_and_missing_checksum(self):
-        dmg = self.build / "KerbSwitch.dmg"
+        dmg = self.build / "KerbScope.dmg"
         dmg.write_bytes(b"changed")
         with self.assertRaises(SystemExit):
             self.generate()

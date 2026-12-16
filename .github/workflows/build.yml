@@ -1,4 +1,4 @@
-name: Build KerbSwitch
+name: Build KerbScope
 
 on:
   push:
@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Test build version (for example 0.4.0). Manual builds never publish a release.
+        description: Test build version (for example 0.6.0). Manual builds never publish a release.
         type: string
         default: "0.0.0"
       notarize:
@@ -96,8 +96,8 @@ jobs:
       - name: Verify the app without looking up Apple tools on PATH
         run: |
           python="$(command -v python3)"
-          PATH=/var/empty "$python" -I scripts/verify-package.py app build/KerbSwitch.app
-          build/KerbSwitch.app/Contents/MacOS/KerbSwitch --help
+          PATH=/var/empty "$python" -I scripts/verify-package.py app build/KerbScope.app
+          build/KerbScope.app/Contents/MacOS/KerbScope --help
       - name: Package and verify a local test build
         if: needs.test.outputs.sign != 'true'
         run: |
@@ -107,24 +107,24 @@ jobs:
         if: needs.test.outputs.sign != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: KerbSwitch
+          name: KerbScope
           path: |
-            build/KerbSwitch.dmg
-            build/KerbSwitch.zip
+            build/KerbScope.dmg
+            build/KerbScope.zip
             build/SHA256SUMS.txt
           if-no-files-found: error
       - name: Record the unsigned input for the signing job
         id: digest
         if: needs.test.outputs.sign == 'true'
         run: |
-          python3 -I scripts/verify-package.py zip build/KerbSwitch.zip
-          echo "zip_sha=$(shasum -a 256 build/KerbSwitch.zip | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          python3 -I scripts/verify-package.py zip build/KerbScope.zip
+          echo "zip_sha=$(shasum -a 256 build/KerbScope.zip | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Transfer the app to a fresh runner
         if: needs.test.outputs.sign == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned-input
-          path: build/KerbSwitch.zip
+          path: build/KerbScope.zip
           if-no-files-found: error
           retention-days: 1
 
@@ -156,12 +156,12 @@ jobs:
         run: |
           scripts/prepare-sparkle.sh
           scripts/build-dmg.sh --prepare
-          test "$ZIP_SHA" = "$(shasum -a 256 build/KerbSwitch.zip | cut -d ' ' -f1)"
-          python3 -I scripts/verify-package.py zip build/KerbSwitch.zip
-          ditto -x -k build/KerbSwitch.zip build
-          python3 -I scripts/verify-package.py app build/KerbSwitch.app
+          test "$ZIP_SHA" = "$(shasum -a 256 build/KerbScope.zip | cut -d ' ' -f1)"
+          python3 -I scripts/verify-package.py zip build/KerbScope.zip
+          ditto -x -k build/KerbScope.zip build
+          python3 -I scripts/verify-package.py app build/KerbScope.app
           # Only sign nested code taken from the checksum-verified SDK on this runner.
-          framework=build/KerbSwitch.app/Contents/Frameworks/Sparkle.framework
+          framework=build/KerbScope.app/Contents/Frameworks/Sparkle.framework
           rm -rf "$framework"
           /usr/bin/ditto --noextattr --norsrc build/sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework "$framework"
       - &refcheck
@@ -177,8 +177,8 @@ jobs:
         run: scripts/ci-sign.sh app
       - name: Archive the signed app
         run: |
-          rm build/KerbSwitch.zip
-          ditto -c -k --norsrc --noextattr --keepParent build/KerbSwitch.app build/KerbSwitch.zip
+          rm build/KerbScope.zip
+          ditto -c -k --norsrc --noextattr --keepParent build/KerbScope.app build/KerbScope.zip
       - name: Notarize app and rebuild ZIP with the stapled ticket
         env: &notary
           APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -224,25 +224,25 @@ jobs:
           cert="$RUNNER_TEMP/recipient.pem"
           printf '%s' "$RECIPIENT" | /usr/bin/base64 -D | /usr/bin/openssl x509 -inform DER -out "$cert"
           cd build
-          /usr/bin/tar -cf - KerbSwitch.dmg KerbSwitch.zip KerbSwitch.cdx.json SOURCE_COMMIT.txt \
+          COPYFILE_DISABLE=1 /usr/bin/tar -cf - KerbScope.dmg KerbScope.zip KerbScope.cdx.json SOURCE_COMMIT.txt \
             THIRD_PARTY_LICENSES.txt appcast.xml SHA256SUMS.txt SHA256SUMS.txt.sig |
-            /usr/bin/openssl cms -encrypt -binary -aes256 -outform DER -out KerbSwitch.cms "$cert"
+            /usr/bin/openssl cms -encrypt -binary -aes256 -outform DER -out KerbScope.cms "$cert"
       - name: Upload encrypted rehearsal
         if: github.event_name == 'workflow_dispatch' && inputs.rehearsal_certificate != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: KerbSwitch-rehearsal
-          path: build/KerbSwitch.cms
+          name: KerbScope-rehearsal
+          path: build/KerbScope.cms
           if-no-files-found: error
           retention-days: 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         with:
-          name: KerbSwitch
+          name: KerbScope
           path: |
-            build/KerbSwitch.dmg
-            build/KerbSwitch.zip
-            build/KerbSwitch.cdx.json
+            build/KerbScope.dmg
+            build/KerbScope.zip
+            build/KerbScope.cdx.json
             build/THIRD_PARTY_LICENSES.txt
             build/SOURCE_COMMIT.txt
             build/appcast.xml
@@ -260,7 +260,7 @@ jobs:
       - *checkout
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: KerbSwitch
+          name: KerbScope
           path: dist
       - name: Reconfirm tag and publish verified release
         env:
@@ -278,6 +278,6 @@ jobs:
           notes="$RUNNER_TEMP/notes.md"
           scripts/release-notes.sh "$GITHUB_REF_NAME" > "$notes"
           gh release create "$GITHUB_REF_NAME" --verify-tag --notes-file "$notes" \
-            --title "KerbSwitch ${GITHUB_REF_NAME#v}" dist/KerbSwitch.dmg dist/KerbSwitch.zip \
-            dist/KerbSwitch.cdx.json dist/SOURCE_COMMIT.txt dist/THIRD_PARTY_LICENSES.txt \
+            --title "KerbScope ${GITHUB_REF_NAME#v}" dist/KerbScope.dmg dist/KerbScope.zip \
+            dist/KerbScope.cdx.json dist/SOURCE_COMMIT.txt dist/THIRD_PARTY_LICENSES.txt \
             dist/appcast.xml dist/SHA256SUMS.txt dist/SHA256SUMS.txt.sig

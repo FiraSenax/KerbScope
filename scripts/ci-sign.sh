@@ -4,8 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == macOS ]] || exit 1
 case "${1:-}" in
-  app) target=build/KerbSwitch.app ;;
-  dmg) target=build/KerbSwitch.dmg; options=(--identifier io.github.kerbswitch.dmg) ;;
+  app) target=build/KerbScope.app ;;
+  dmg) target=build/KerbScope.dmg; options=(--identifier io.github.kerbswitch.dmg) ;;
   *) echo "Usage: $0 app|dmg" >&2; exit 2 ;;
 esac
 p12="${MACOS_CERTIFICATE_P12:?Missing certificate}"
