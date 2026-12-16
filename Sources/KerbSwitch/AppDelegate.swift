@@ -10,18 +10,44 @@ private enum Pref {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    nonisolated static let readOnlyKey = "readOnlyDiagnostics"
+    private let startReadOnly: Bool
+    private let defaults = UserDefaults.standard
     private var statusItem: NSStatusItem!
     private var timer: Timer?
+    private var pending: [ObservationSource] = []
+    private var network: NetworkChanges?
+    private var credentials: [Credential]?
     private var lastError: String?
-    private var lastAutoSwitch: (Date, String)?
-    private let defaults = UserDefaults.standard
+    private var lastAutoSwitch: Date?
+    private var returnWarning: String?
     private let notifications = AppNotifications()
     private var events = SwitchEvents()
+    private let diagnostics = DiagnosticModel()
+    private lazy var applications = ApplicationCatalog(defaults: defaults)
+    private lazy var diagnosticWindow = DiagnosticWindow(model: diagnostics,
+        capture: { [weak self] in self?.checkAgain() },
+        resume: { [weak self] in self?.resumeSwitching() })
     private lazy var settings = SettingsWindow(notifications: notifications) { [weak self] in
-        self?.tick()
+        self?.notifications.update(self?.credentials?.first(where: \.isDefault))
+        self?.scheduleTimer()
     }
-    private lazy var sapGUI = SAPGUI(defaults: defaults)
-    private var returnWarning: String?
+
+    init(startReadOnly: Bool = false) {
+        self.startReadOnly = startReadOnly
+        super.init()
+    }
+
+    private var readOnly: Bool {
+        get { defaults.bool(forKey: Self.readOnlyKey) }
+        set { defaults.set(newValue, forKey: Self.readOnlyKey) }
+    }
+
+    private var canSwitch: Bool { !diagnostics.busy && !readOnly }
+
+    private var session: TicketSession {
+        TicketSession(preferred: preferredRealm, automatic: autoSwitch, temporary: temporary, readOnly: readOnly)
+    }
 
     private var temporary: TemporarySwitch? {
         get {
@@ -48,160 +74,194 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if startReadOnly { readOnly = true }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         let menu = NSMenu()
         menu.delegate = self
         menu.autoenablesItems = false
         statusItem.menu = menu
+        updateIcon()
 
-        NSWorkspace.shared.notificationCenter.addObserver(
-            self, selector: #selector(systemChanged), name: NSWorkspace.didWakeNotification, object: nil)
-        NSWorkspace.shared.notificationCenter.addObserver(
-            self, selector: #selector(systemChanged), name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
-
-        tick()
+        let center = NSWorkspace.shared.notificationCenter
+        center.addObserver(self, selector: #selector(systemChanged(_:)), name: NSWorkspace.didWakeNotification, object: nil)
+        center.addObserver(self, selector: #selector(systemChanged(_:)), name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+        center.addObserver(self, selector: #selector(clientChanged(_:)), name: NSWorkspace.didLaunchApplicationNotification, object: nil)
+        center.addObserver(self, selector: #selector(clientChanged(_:)), name: NSWorkspace.didTerminateApplicationNotification, object: nil)
+        network = NetworkChanges { [weak self] source in self?.environmentChanged(source) }
+        diagnostics.monitoringNetwork = network?.active == true
+        request(.maintain, source: .start)
+        if startReadOnly { diagnosticWindow.show() }
     }
 
-    // MARK: - Periodic check
+    // MARK: - Observations and explicit changes
 
     private func scheduleTimer() {
         timer?.invalidate()
         let current = temporary
         let monitoring = notifications.isEnabled(.expiry) || notifications.isEnabled(.entraDefault)
-        let interval: TimeInterval = autoSwitch || current != nil || monitoring ? 30 : 120
-        // Use the deadline itself for the final tick, even during menu tracking.
-        let remaining = current?.expiresAt.timeIntervalSinceNow ?? interval
+        let interval: TimeInterval = readOnly ? 15 : (autoSwitch || current != nil || monitoring ? 30 : 120)
+        let remaining = readOnly ? interval : current?.expiresAt.timeIntervalSinceNow ?? interval
         let next = Timer(timeInterval: remaining > 0 ? min(interval, remaining) : interval,
                          repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tick() }
+            MainActor.assumeIsolated { self?.request(.maintain, source: .poll) }
         }
         RunLoop.main.add(next, forMode: .common)
         timer = next
     }
 
-    @objc private func systemChanged() {
-        // Tickets are often re-fetched shortly after wake / unlock.
-        tick()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.tick() }
+    @objc private func systemChanged(_ note: Notification) {
+        environmentChanged(note.name == NSWorkspace.didWakeNotification ? .wake : .unlock)
     }
 
-    private func tick() { _ = refresh() }
+    @objc private func clientChanged(_ note: Notification) {
+        guard readOnly, let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              applications.recognizes(app) else { return }
+        let started = note.name == NSWorkspace.didLaunchApplicationNotification
+        request(.observe, source: started ? .clientStart : .clientEnd)
+    }
+
+    private func environmentChanged(_ source: ObservationSource) {
+        request(.maintain, source: source)
+        // Allow network-driven renewals to settle. A follow-up never initiates a switch.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+            self?.request(.observe, source: .followUp)
+        }
+    }
 
     private func notify(_ event: NotificationKind?) {
         if let event { notifications.post(event) }
     }
 
-    private func plan(for credentials: [Credential], at now: Date) -> SwitchPlan {
-        SwitchPlan.evaluate(credentials, preferredRealm: preferredRealm, autoSwitch: autoSwitch,
-                            temporary: temporary, now: now)
+    /// Keep a single operation in flight, including file pickers and launch verification.
+    /// Only environmental observations can queue. Never replay a stale user action.
+    private func request(_ action: TicketSession.Request, source: ObservationSource) {
+        if diagnostics.busy {
+            if action == .maintain || action == .observe, !pending.contains(source) { pending.append(source) }
+            return
+        }
+        diagnostics.busy = true
+        Task {
+            defer { finish() }
+            let result = await perform(action, source: source)
+            if let issue = result.issue, action != .maintain && action != .observe {
+                present("Ticket selection failed", issue.localizedDescription)
+            }
+        }
     }
 
-    /// Keep a single snapshot for the icon, notification and open menu.
-    private func refresh(endTemporary: Bool = false, intentional: Bool = false) -> [Credential] {
-        var credentials: [Credential] = []
-        let hadTemporary = temporary != nil
-        var failed = false
-        defer {
-            if hadTemporary && temporary == nil { notify(.temporaryEnded) }
-            notify(events.automaticCheck(failed: failed && notifications.isEnabled(.automaticFailure)))
-            notifications.update(credentials.first(where: \.isDefault))
-            updateIcon(credentials)
+    private func finish() {
+        diagnostics.busy = false
+        if pending.isEmpty {
             scheduleTimer()
+        } else {
+            let source = pending.removeFirst()
+            let mayMaintain: Set<ObservationSource> = [.poll, .wake, .unlock, .network, .vpn]
+            request(mayMaintain.contains(source) ? .maintain : .observe, source: source)
         }
-        do {
-            credentials = try Kerberos.list()
-            notify(events.observe(credentials, intentional: intentional))
-            let now = Date()
-            var target: Credential?
-            var decision = plan(for: credentials, at: now)
-            if let current = temporary,
-               endTemporary || current.expiresAt <= now || decision == .temporaryUnavailable {
-                // In manual mode restore the original ticket once, without changing preferences.
-                if !autoSwitch {
-                    target = current.previousDefault(in: credentials, at: now)
-                    if target == nil && credentials.contains(where: { $0.isDefault && $0.cacheName == current.cacheName }) {
-                        returnWarning = "The original ticket is unavailable. Choose a valid ticket."
-                        failed = true
-                    }
-                }
-                // Save an early return as due, so a failed manual restore can be retried.
-                if target != nil {
-                    temporary = TemporarySwitch(cacheName: current.cacheName, expiresAt: now,
-                                                returnCacheName: current.returnCacheName)
-                } else {
-                    temporary = nil
-                }
-                decision = plan(for: credentials, at: now)
-            }
-            switch decision {
-            case .switchToPreferred(let c), .switchToTemporary(let c): target = c
-            case .preferredMissing, .preferredExpired, .preferredAmbiguous, .noTickets:
-                failed = autoSwitch && preferredRealm != nil
-            default: break
-            }
-            if let target {
-                try Kerberos.setDefault(target)
-                credentials = try Kerberos.list()
-                notify(events.observe(credentials, intentional: true))
-                guard target.isConfirmedDefault(in: credentials, at: Date()) else {
-                    lastError = "Automatic switch could not be verified. Check your tickets."
-                    failed = true
-                    return credentials
-                }
-                if decision == .idle { temporary = nil }
-                lastAutoSwitch = (now, target.principal)
-                returnWarning = nil
-                if case .switchToPreferred = decision, !intentional {
-                    notify(SwitchEvents.preferredSwitch(realm: target.realm))
-                }
-            }
-            lastError = nil
-        } catch {
-            lastError = error.localizedDescription
-            failed = autoSwitch || hadTemporary
-        }
-        return credentials
     }
 
-    private func updateIcon(_ creds: [Credential]) {
-        let def = creds.first(where: \.isDefault)
+    @discardableResult
+    private func perform(_ action: TicketSession.Request, source: ObservationSource) async -> TicketSession.Result {
+        let policy = session
+        let started = Date()
+        let result = await Task.detached(priority: .userInitiated) { policy.run(action) }.value
+        diagnostics.clients = applications.runningClients()
+        let inconsistent = result.issue == .kerberos(.invalidSnapshot)
+        diagnostics.record(source, tickets: result.before, previous: credentials, session: policy,
+                           at: started, inconsistent: inconsistent && result.before == nil)
+        if let before = result.before { notify(events.observe(before)) }
+        if result.session.temporary != policy.temporary {
+            temporary = result.session.temporary
+            if temporary == nil { notify(.temporaryEnded) }
+        }
+        if result.session.preferred != policy.preferred { preferredRealm = result.session.preferred }
+        credentials = result.current
+        if result.attempted {
+            let event: ObservationSource = result.confirmedSwitch ? (action == .maintain ? .automatic : .verified) : .failed
+            diagnostics.record(event, tickets: credentials, previous: result.before, session: result.session,
+                               at: Date(), inconsistent: inconsistent)
+            if let credentials { _ = events.observe(credentials, intentional: true) }
+        }
+        lastError = result.issue?.localizedDescription
+        if result.issue == .previousUnavailable { returnWarning = lastError }
+        if result.confirmedSwitch, let selected = result.current?.first(where: \.isDefault) {
+            returnWarning = nil
+            if action == .maintain { lastAutoSwitch = Date() }
+            let manualRestore = policy.temporary != nil && !policy.automatic && (action == .maintain || action == .endTemporary)
+            if !manualRestore, selected.realm.caseInsensitiveCompare(result.session.preferred ?? "") == .orderedSame,
+               result.session.temporary == nil {
+                notify(SwitchEvents.preferredSwitch(realm: selected.realm))
+            }
+        }
+        if !policy.readOnly, action == .maintain || action == .endTemporary {
+            var failed = result.issue != nil && (policy.automatic || policy.temporary != nil)
+            if let credentials, policy.automatic, policy.preferred != nil {
+                switch result.session.plan(credentials, at: Date()) {
+                case .preferredMissing, .preferredExpired, .preferredAmbiguous, .noTickets: failed = true
+                default: break
+                }
+            }
+            notify(events.automaticCheck(failed: failed && notifications.isEnabled(.automaticFailure)))
+        }
+        notifications.update(credentials?.first(where: \.isDefault))
+        updateIcon()
+        return result
+    }
+
+    private func updateIcon() {
         let icon: MenuBarIcon
         let tooltip: String
         if let lastError {
             icon = .realmMismatch
             tooltip = lastError
-        } else if creds.isEmpty {
-            icon = .noTickets
-            tooltip = "No Kerberos tickets"
-        } else if let current = temporary, current.cacheName == def?.cacheName {
-            icon = .ready
-            tooltip = "Temporary until " + current.expiresAt.formatted(date: .omitted, time: .shortened)
-        } else if let realm = preferredRealm,
-                  creds.contains(where: { $0.realm.caseInsensitiveCompare(realm) == .orderedSame && $0.isValid(at: Date()) }),
-                  def?.realm.caseInsensitiveCompare(realm) != .orderedSame {
-            icon = .realmMismatch
-            tooltip = "Default is not \(realm)"
+        } else if let credentials {
+            let snapshot = DiagnosticSnapshot(tickets: credentials, preferred: preferredRealm, at: Date())
+            let isTemporary = temporary?.cacheName != nil && temporary?.cacheName == credentials.first(where: \.isDefault)?.cacheName
+            if credentials.isEmpty { icon = .noTickets }
+            else if snapshot.lifetime == .expired || snapshot.identity == .none { icon = .realmMismatch }
+            else if isTemporary || snapshot.finding == .ready || snapshot.finding == .noPreference { icon = .ready }
+            else { icon = .realmMismatch }
+            tooltip = isTemporary ? "Temporary selection · " + snapshot.headline : snapshot.headline
         } else {
-            icon = .ready
-            tooltip = "Default: \(def?.principal ?? "none")"
+            icon = .noTickets
+            tooltip = "Checking tickets…"
         }
-        if let b = statusItem.button {
-            b.image = icon.image
-            b.setAccessibilityLabel("KerbSwitch, " + tooltip)
-            b.toolTip = "KerbSwitch\n" + tooltip
+        if let button = statusItem.button {
+            button.image = icon.image
+            let status = "KerbSwitch" + (readOnly ? " · Read-only" : "") + "\n" + tooltip
+            button.setAccessibilityLabel(status)
+            button.toolTip = status
         }
     }
 
     // MARK: - Menu
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        // Rendering uses the last completed observation and cannot trigger maintenance.
         menu.removeAllItems()
-        let creds = refresh()
+        let creds = credentials ?? []
         let now = Date()
-
+        let inspect = action(readOnly ? "Show Read-Only Diagnostics…" : "Start Read-Only Diagnostics…",
+                             #selector(showDiagnostics), key: "d")
+        inspect.isEnabled = !diagnostics.busy || readOnly
+        inspect.toolTip = "Pause all switching and inspect the local timeline."
+        menu.addItem(inspect)
+        if readOnly {
+            let resume = action("Resume Switching…", #selector(resumeSwitching))
+            resume.isEnabled = !diagnostics.busy
+            menu.addItem(resume)
+        }
+        let check = action("Check Again", #selector(checkAgain), key: "r")
+        check.isEnabled = !diagnostics.busy
+        menu.addItem(check)
+        if diagnostics.busy { menu.addItem(disabled("Check in progress…")) }
+        else if let time = diagnostics.lastSample {
+            menu.addItem(disabled("Last checked " + time.formatted(date: .omitted, time: .standard)))
+        }
+        menu.addItem(.separator())
         menu.addItem(header("Kerberos credentials"))
         if creds.isEmpty {
-            menu.addItem(disabled(lastError == nil ? "No tickets found" : "Cannot read tickets"))
+            menu.addItem(disabled(credentials == nil ? (lastError ?? "Waiting for a snapshot…") : "No tickets found"))
         }
         let timeFmt = DateFormatter()
         timeFmt.dateStyle = .none
@@ -209,17 +269,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for c in creds {
             let item = NSMenuItem(title: c.principal, action: #selector(selectCredential(_:)), keyEquivalent: "")
             item.target = self
-            item.representedObject = c.cacheName
+            item.representedObject = c
             item.state = c.isDefault ? .on : .off
-            item.isEnabled = c.isValid(at: now)
-            var detail = !item.isEnabled ? "expired" : (c.expires.map { "expires \(timeFmt.string(from: $0))" } ?? "")
+            item.isEnabled = canSwitch && c.isValid(at: now)
+            var detail = !c.isValid(at: now) ? "expired" : (c.expires.map { "expires \(timeFmt.string(from: $0))" } ?? "")
             if c.isDefault { detail += detail.isEmpty ? "default" : ", default" }
             if #available(macOS 14.4, *) {
                 item.subtitle = detail
             } else if !detail.isEmpty {
                 item.title = "\(c.principal)   (\(detail))"
             }
-            item.toolTip = item.isEnabled ? "Click to make this the default credential."
+            item.toolTip = !canSwitch ? "Switching paused." : item.isEnabled ? "Click to make this the default credential."
                                          : "Renew this ticket before selecting it."
             menu.addItem(item)
         }
@@ -228,9 +288,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         if let current = temporary {
             menu.addItem(disabled("Temporary until \(timeFmt.string(from: current.expiresAt))"))
-            menu.addItem(action("Return Now", #selector(returnNow)))
+            let end = action("Return Now", #selector(returnNow))
+            end.isEnabled = canSwitch
+            menu.addItem(end)
         } else {
-            menu.addItem(temporaryMenu(creds, now: now))
+            let choices = temporaryMenu(creds, now: now)
+            choices.isEnabled = canSwitch
+            menu.addItem(choices)
         }
 
         let realmItem = NSMenuItem(title: "Preferred realm: \(preferredRealm ?? "none")", action: nil, keyEquivalent: "")
@@ -249,13 +313,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             realmMenu.addItem(it)
         }
         realmItem.submenu = realmMenu
-        realmItem.isEnabled = temporary == nil
+        realmItem.isEnabled = canSwitch && temporary == nil
         menu.addItem(realmItem)
 
         let auto = NSMenuItem(title: "Keep preferred realm as default", action: #selector(toggleAuto), keyEquivalent: "")
         auto.target = self
         auto.state = autoSwitch ? .on : .off
-        auto.isEnabled = preferredRealm != nil && temporary == nil
+        auto.isEnabled = canSwitch && preferredRealm != nil && temporary == nil
         auto.toolTip = "Re-applies the preferred realm whenever macOS resets the default (login, wake, ticket renewal)."
         menu.addItem(auto)
 
@@ -273,28 +337,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(login)
 
         menu.addItem(.separator())
-        menu.addItem(sapMenu())
+        menu.addItem(applications.menu(enabled: canSwitch) { [weak self] target in self?.openClient(target) })
         menu.addItem(action("Open Ticket Viewer", #selector(openTicketViewer)))
         menu.addItem(action("About KerbSwitch", #selector(about)))
         menu.addItem(action("Quit", #selector(quit), key: "q"))
-    }
-
-    private func sapMenu() -> NSMenuItem {
-        let root = NSMenuItem(title: "SAP GUI", action: nil, keyEquivalent: "")
-        let menu = NSMenu()
-        menu.addItem(disabled(preferredRealm.map { "Preferred realm: \($0)" } ?? "Choose a preferred realm first."))
-        let launch = action("Open SAP GUI", #selector(openSAPGUI))
-        launch.toolTip = "Check your preferred ticket and make it the default before opening SAP GUI."
-        menu.addItem(launch)
-        menu.addItem(.separator())
-        let choose = action("Choose SAP GUI…", #selector(chooseSAPGUI))
-        if let app = sapGUI.selected {
-            choose.toolTip = app.path
-            if #available(macOS 14.4, *) { choose.subtitle = app.deletingPathExtension().lastPathComponent }
-        }
-        menu.addItem(choose)
-        root.submenu = menu
-        return root
     }
 
     private func temporaryMenu(_ credentials: [Credential], now: Date) -> NSMenuItem {
@@ -310,7 +356,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 for minutes in [15, 30, 60] {
                     let item = action("For \(minutes) minutes", #selector(switchTemporarily(_:)))
                     item.tag = minutes
-                    item.representedObject = c.cacheName
+                    item.representedObject = c
                     durations.addItem(item)
                 }
                 ticket.submenu = durations
@@ -326,7 +372,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let root = NSMenuItem(title: "Switching Status", action: nil, keyEquivalent: "")
         let status = NSMenu()
         let message: String
-        switch plan(for: creds, at: now) {
+        switch session.plan(creds, at: now) {
         case .noTickets: message = "No tickets. Sign in or renew a ticket in Ticket Viewer."
         case .idle:
             if !creds.contains(where: { $0.isValid(at: now) }) {
@@ -347,10 +393,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .temporaryUnavailable: message = "The temporary ticket is unavailable."
         }
         if let lastError { status.addItem(disabled("Error: \(lastError)")) }
-        if lastError == nil || !creds.isEmpty { status.addItem(disabled(message)) }
+        if readOnly { status.addItem(disabled("Read-only diagnostics. Switching paused.")) }
+        else if lastError == nil, credentials != nil { status.addItem(disabled(message)) }
         if let returnWarning { status.addItem(disabled(returnWarning)) }
-        if let (date, who) = lastAutoSwitch {
-            status.addItem(disabled("Last auto-switch: \(timeFmt.string(from: date)) to \(who)"))
+        if let date = lastAutoSwitch {
+            status.addItem(disabled("Last auto-switch: \(timeFmt.string(from: date))"))
         }
         status.addItem(.separator())
         status.addItem(action("Check Again", #selector(checkAgain)))
@@ -386,55 +433,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func select(_ sender: NSMenuItem, minutes: Int?) {
-        guard let cache = sender.representedObject as? String else { return }
-        do {
-            let creds = try Kerberos.list()
-            let now = Date()
-            let previous = creds.first(where: { $0.isDefault && $0.isValid(at: now) })
-            guard let c = creds.first(where: { $0.cacheName == cache && $0.isValid(at: now) }),
-                  minutes == nil || autoSwitch || previous != nil else {
-                tick()
-                return
-            }
-            try Kerberos.setDefault(c)
-            if let minutes {
-                let deadline = now.addingTimeInterval(TimeInterval(minutes * 60))
-                temporary = TemporarySwitch(cacheName: cache, expiresAt: min(deadline, c.expires ?? deadline),
-                                            returnCacheName: previous?.cacheName)
-            } else {
-                if temporary != nil { notify(.temporaryEnded) }
-                temporary = nil
-                preferredRealm = c.realm
-            }
-            returnWarning = nil
-            let updated = refresh(intentional: true)
-            if minutes == nil, !c.isDefault, c.isConfirmedDefault(in: updated, at: Date()) {
-                notify(SwitchEvents.preferredSwitch(realm: c.realm))
-            }
-        } catch {
-            lastError = error.localizedDescription
-            showError(error)
-        }
+        guard canSwitch, let selected = sender.representedObject as? Credential else { return }
+        request(.select(selected, minutes: minutes), source: minutes == nil ? .select : .temporary)
     }
 
-    @objc private func returnNow() { _ = refresh(endTemporary: true) }
-    @objc private func checkAgain() { tick() }
+    @objc private func returnNow() {
+        guard canSwitch else { return }
+        request(.endTemporary, source: .ended)
+    }
+
+    @objc private func checkAgain() { request(.observe, source: .check) }
     @objc private func showSettings() { settings.show() }
+
+    @objc private func showDiagnostics() {
+        guard !diagnostics.busy || readOnly else { return }
+        if !readOnly { readOnly = true }
+        updateIcon()
+        diagnosticWindow.show()
+        request(.observe, source: .diagnostics)
+    }
+
+    @objc private func resumeSwitching() {
+        guard readOnly, !diagnostics.busy else { return }
+        let alert = NSAlert()
+        alert.messageText = "Resume ticket switching?"
+        alert.informativeText = "Automatic rules and any pending temporary return will apply immediately. This can change the default ticket for other applications."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Resume Switching")
+        guard alert.runModal() == .alertSecondButtonReturn, !diagnostics.busy else { return }
+        diagnosticWindow.close()
+        readOnly = false
+        request(.maintain, source: .resume)
+    }
 
     @objc private func toggleNotifications() {
         notifications.setEnabled(!notifications.isEnabled(.expiry), for: .expiry)
-        tick()
+        notifications.update(credentials?.first(where: \.isDefault))
+        scheduleTimer()
     }
 
     @objc private func choosePreferredRealm(_ sender: NSMenuItem) {
+        guard canSwitch, temporary == nil else { return }
         preferredRealm = sender.representedObject as? String
         if preferredRealm == nil { autoSwitch = false }
-        tick()
+        request(.maintain, source: .preference)
     }
 
     @objc private func toggleAuto() {
+        guard canSwitch, temporary == nil, preferredRealm != nil else { return }
         autoSwitch.toggle()
-        tick()
+        request(.maintain, source: .preference)
     }
 
     @objc private func toggleLogin() {
@@ -445,79 +493,78 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 try SMAppService.mainApp.register()
             }
         } catch {
-            showError(error)
+            present("Login setting unchanged", "Check Login Items in System Settings.")
         }
     }
 
-    @objc private func chooseSAPGUI() { sapGUI.choose() }
-
-    @objc private func openSAPGUI() {
-        do {
-            guard preferredRealm != nil else { throw SAPLaunch.Issue.noRealm }
-            guard let url = sapGUI.selected ?? sapGUI.choose(), SAPGUI.confirmIfRunning(url) else { return }
-            // Read fresh tickets after the picker and any cache warning. The menu may be stale.
-            let switched = try SAPLaunch.prepare(preferredRealm: preferredRealm, temporary: temporary,
-                                                 list: Kerberos.list, setDefault: Kerberos.setDefault)
-            openApplication(url)
-            if switched {
-                notify(SwitchEvents.preferredSwitch(realm: preferredRealm))
-                _ = refresh(intentional: true)
+    private func openClient(_ target: ClientTarget) {
+        guard canSwitch else { return }
+        diagnostics.busy = true
+        Task {
+            defer { finish() }
+            do {
+                guard preferredRealm != nil else { throw KerberosError.invalidRealm }
+                guard let approval = try await applications.prepare(target) else { return }
+                let result = await perform(.launch, source: .launch)
+                if let issue = result.issue { throw issue }
+                guard let tickets = result.current, let active = tickets.first(where: \.isDefault),
+                      let realm = preferredRealm, active.realm.caseInsensitiveCompare(realm) == .orderedSame,
+                      active.isValid(at: Date()) else { throw KerberosError.notConfirmed }
+                let matches = tickets.filter { $0.realm.caseInsensitiveCompare(realm) == .orderedSame && $0.isValid(at: Date()) }
+                if matches.count > 1 {
+                    let alert = NSAlert()
+                    alert.messageText = "Confirm the account for " + target.name
+                    alert.informativeText = "Several tickets match. Continue with the current default?\n\n" + active.principal
+                    alert.addButton(withTitle: "Cancel")
+                    alert.addButton(withTitle: "Continue")
+                    guard alert.runModal() == .alertSecondButtonReturn else { return }
+                }
+                // Recheck the account after any prompt, then validate the exact approved app before launch.
+                let final = await perform(.observe, source: .check)
+                if let issue = final.issue { throw issue }
+                let url = try await applications.revalidate(approval)
+                guard !readOnly, let current = final.current, active.isConfirmedDefault(in: current, at: Date()),
+                      temporary.map({ $0.expiresAt > Date() }) ?? true else { throw KerberosError.notConfirmed }
+                _ = try await NSWorkspace.shared.openApplication(at: url, configuration: .init())
+                logClient(.opened)
+            } catch {
+                logClient(.blocked)
+                notify(.launchBlocked)
+                let detail = (error as? TicketSession.Issue)?.errorDescription
+                    ?? (error as? KerberosError)?.errorDescription
+                    ?? (error as? ClientError)?.errorDescription
+                    ?? "macOS could not open this application. Check the installation."
+                present("Could not open " + target.name, detail + "\n\nCheck the current default before retrying.")
             }
-        } catch let issue as SAPLaunch.Issue {
-            notify(.sapBlocked)
-            showSAPIssue(issue)
-        } catch {
-            notify(.sapBlocked)
-            showError(error)
         }
     }
 
-    private func showSAPIssue(_ issue: SAPLaunch.Issue) {
-        let alert = NSAlert()
-        alert.messageText = "SAP GUI was not opened"
-        let realm = preferredRealm ?? "your preferred realm"
-        switch issue {
-        case .noRealm:
-            alert.informativeText = "In KerbSwitch, choose the preferred realm used by your SAP system."
-        case .temporaryConflict:
-            alert.informativeText = "A temporary switch is active. Choose Return Now or wait for it to end."
-        case .missing:
-            alert.informativeText = "No ticket for \(realm). Sign in or connect to your work network, then try again."
-        case .expired:
-            alert.informativeText = "Your tickets for \(realm) have expired. Renew a ticket and try again."
-        case .ambiguous:
-            alert.informativeText = "Several tickets match \(realm). Choose the right account in KerbSwitch first."
-        case .notConfirmed:
-            alert.informativeText = "The selected ticket could not be verified as the default. Check your tickets and try again."
-        }
-        alert.addButton(withTitle: "OK")
-        if issue == .missing || issue == .expired { alert.addButton(withTitle: "Open Ticket Viewer") }
-        NSApp.activate(ignoringOtherApps: true)
-        if alert.runModal() == .alertSecondButtonReturn { openTicketViewer() }
+    private func logClient(_ event: ObservationSource) {
+        diagnostics.clients = applications.runningClients()
+        diagnostics.timeline.noteClient(event, session: session, at: Date(), running: diagnostics.clients.count)
     }
 
     @objc private func openTicketViewer() {
-        openApplication(URL(fileURLWithPath: "/System/Library/CoreServices/Applications/Ticket Viewer.app"))
-    }
-
-    private func openApplication(_ url: URL) {
+        let url = URL(fileURLWithPath: "/System/Library/CoreServices/Applications/Ticket Viewer.app")
         NSWorkspace.shared.openApplication(at: url, configuration: .init()) { [weak self] _, error in
-            if let error { Task { @MainActor in self?.showError(error) } }
+            if error != nil { Task { @MainActor in self?.present("Ticket Viewer unavailable", "Check your macOS installation.") } }
         }
     }
 
     @objc private func about() {
         NSApp.activate(ignoringOtherApps: true)
         NSApp.orderFrontStandardAboutPanel(options: [
-            .credits: NSAttributedString(string: "Choose which Kerberos ticket is the default on macOS, and keep it that way."),
+            .credits: NSAttributedString(string: "Inspect Kerberos ticket changes and choose your default on macOS."),
         ])
     }
 
     @objc private func quit() { NSApp.terminate(nil) }
 
-    private func showError(_ error: Error) {
+    private func present(_ title: String, _ detail: String) {
         NSApp.activate(ignoringOtherApps: true)
-        let a = NSAlert(error: error)
-        a.runModal()
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = detail
+        alert.runModal()
     }
 }

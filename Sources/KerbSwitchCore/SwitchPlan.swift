@@ -1,28 +1,61 @@
 import Foundation
+import CryptoKit
 
 public extension Credential {
-    /// Honor an explicit expiration even when the reported timestamp is missing.
+    /// Both expiration signals must allow use. A missing timestamp is unknown.
     func isValid(at date: Date) -> Bool {
-        !isExpired && (expires.map { $0 > date } ?? true)
+        !isExpired && (expires.map { $0 > date } ?? false)
     }
 }
 
 public struct TemporarySwitch: Codable, Equatable, Sendable {
     public let cacheName: String
-    public let expiresAt: Date
+    public private(set) var expiresAt: Date
     public let returnCacheName: String?
+    // Optional for selections saved by 0.3.0. New timers also bind the two accounts
+    // without saving the principal in UserDefaults.
+    private let selectedIdentity: Data?
+    private let previousIdentity: Data?
+
+    public init(selected: Credential, expiresAt: Date, previous: Credential?) {
+        self.cacheName = selected.cacheName
+        self.expiresAt = expiresAt
+        self.returnCacheName = previous?.cacheName
+        self.selectedIdentity = Self.identity(selected)
+        self.previousIdentity = previous.map(Self.identity)
+    }
+
+    private static func identity(_ ticket: Credential) -> Data {
+        Data(SHA256.hash(data: Data((ticket.cacheName + "\0" + ticket.rawPrincipal).utf8)))
+    }
+
+    func matches(_ ticket: Credential) -> Bool {
+        ticket.cacheName == cacheName && (selectedIdentity == nil || selectedIdentity == Self.identity(ticket))
+    }
+
+    func due(at date: Date) -> Self {
+        var due = self
+        due.expiresAt = date
+        return due
+    }
 
     public init(cacheName: String, expiresAt: Date, returnCacheName: String? = nil) {
         self.cacheName = cacheName
         self.expiresAt = expiresAt
         self.returnCacheName = returnCacheName
+        self.selectedIdentity = nil
+        self.previousIdentity = nil
     }
 
     /// Leave a newer manual default alone when the temporary selection ends.
     public func previousDefault(in credentials: [Credential], at date: Date) -> Credential? {
-        guard let returnCacheName, returnCacheName != cacheName,
-              credentials.first(where: \.isDefault)?.cacheName == cacheName else { return nil }
-        return credentials.first { $0.cacheName == returnCacheName && $0.isValid(at: date) }
+        guard Credential.isConsistentSnapshot(credentials),
+              let returnCacheName, returnCacheName != cacheName,
+              let current = credentials.first(where: \.isDefault), matches(current) else { return nil }
+        return credentials.first {
+            $0.cacheName == returnCacheName && $0.isValid(at: date) &&
+            (previousIdentity == nil || previousIdentity == Self.identity($0))
+        }
     }
 }
 
@@ -41,9 +74,10 @@ public enum SwitchPlan: Equatable, Sendable {
         temporary: TemporarySwitch?,
         now: Date
     ) -> SwitchPlan {
+        guard Credential.isConsistentSnapshot(credentials) else { return .preferredAmbiguous }
         // A temporary selection belongs to a specific cache, even within a shared realm.
         if let temporary, temporary.expiresAt > now {
-            guard let target = credentials.first(where: { $0.cacheName == temporary.cacheName }),
+            guard let target = credentials.first(where: temporary.matches),
                   target.isValid(at: now) else { return .temporaryUnavailable }
             return target.isDefault ? .temporaryActive : .switchToTemporary(target)
         }

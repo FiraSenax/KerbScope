@@ -73,7 +73,7 @@ private struct NotificationSettings: View {
                 option(.automaticFailure, "When KerbSwitch cannot restore the intended ticket.",
                        "exclamationmark.triangle", .orange)
                 Divider()
-                option(.sapBlocked, "When the ticket check prevents SAP GUI from opening.",
+                option(.launchBlocked, "When the application or ticket check blocks a launch.",
                        "lock", .red)
             }
 

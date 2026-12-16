@@ -32,18 +32,54 @@ public struct Credential: Equatable, Sendable {
         guard let r = rawPrincipal.range(of: "@", options: .backwards) else { return principal }
         return String(rawPrincipal[..<r.lowerBound]).replacingOccurrences(of: "\\@", with: "@")
     }
+
+    /// Dropping even one incomplete entry could make an ambiguous choice look unique.
+    /// No default is allowed so a user can explicitly select a cache.
+    public static func isConsistentSnapshot(_ tickets: [Credential]) -> Bool {
+        var seen = Set<String>()
+        var hasDefault = false
+        for ticket in tickets {
+            guard ticket.expires != nil, ticket.hasIdentity,
+                  seen.insert(ticket.cacheName).inserted else { return false }
+            if ticket.isDefault {
+                guard !hasDefault else { return false }
+                hasDefault = true
+            }
+        }
+        return true
+    }
+
+    var hasIdentity: Bool {
+        guard !cacheName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              cacheName.rangeOfCharacter(from: .controlCharacters) == nil,
+              rawPrincipal.rangeOfCharacter(from: .controlCharacters) == nil,
+              !user.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !realm.isEmpty, realm.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              let separator = rawPrincipal.lastIndex(of: "@") else { return false }
+        // An escaped @ in a user name is not a realm separator.
+        return rawPrincipal[..<separator].reversed().prefix(while: { $0 == "\\" }).count.isMultiple(of: 2)
+    }
 }
 
-public enum KerberosError: Error, LocalizedError {
-    case commandFailed(String, Int32, String)
-    case badOutput(String)
-    case ambiguousRealm(String)
+/// These messages are also used by the CLI and the menu bar. Keep all process
+/// output, principals, realms and cache identifiers out of the error itself.
+public enum KerberosError: Error, LocalizedError, Equatable, Sendable {
+    case readFailed, switchFailed, timedOut, outputTooLarge, invalidSnapshot
+    case invalidRealm, noTickets, preferredMissing, preferredExpired, ambiguousRealm, notConfirmed
 
     public var errorDescription: String? {
         switch self {
-        case let .commandFailed(cmd, code, err): return "\(cmd) failed (\(code)): \(err)"
-        case let .badOutput(msg): return "Unexpected klist output: \(msg)"
-        case let .ambiguousRealm(realm): return "Several valid tickets match \(realm). Choose one in KerbSwitch."
+        case .readFailed: return "Could not read the Kerberos ticket list."
+        case .switchFailed: return "Could not switch the default ticket."
+        case .timedOut: return "Kerberos did not respond in time. Check the current default."
+        case .outputTooLarge: return "Kerberos returned too much data to verify the result."
+        case .invalidSnapshot: return "The ticket list is incomplete or inconsistent. Check Ticket Viewer."
+        case .invalidRealm: return "Choose a realm first."
+        case .noTickets: return "No Kerberos tickets are available."
+        case .preferredMissing: return "No ticket matches the requested realm."
+        case .preferredExpired: return "Tickets for the requested realm have expired."
+        case .ambiguousRealm: return "Several valid tickets match. Choose one in KerbSwitch."
+        case .notConfirmed: return "Could not verify the selected ticket as the default."
         }
     }
 }
@@ -74,7 +110,8 @@ public enum KlistParser {
     private static let dateFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = .current
+        f.timeZone = .autoupdatingCurrent
+        f.isLenient = false
         f.dateFormat = "yyyyMMddHHmmss"
         return f
     }()
@@ -82,68 +119,68 @@ public enum KlistParser {
     public static func parse(_ text: String) throws -> [Credential] {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return [] }
-        guard let data = sanitize(trimmed).data(using: .utf8),
-              let arr = try JSONSerialization.jsonObject(with: data) as? [[String: Any]]
-        else { throw KerberosError.badOutput(String(trimmed.prefix(200))) }
+        let data = Data(sanitize(trimmed).utf8)
+        guard let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]
+        else { throw KerberosError.invalidSnapshot }
 
-        return arr.compactMap { d in
-            guard let name = d["Name"] as? String, let cache = d["Cache name"] as? String else { return nil }
-            let exp = (d["Expires"] as? String).flatMap { dateFormatter.date(from: $0) }
+        let tickets = try arr.map { d in
+            guard let name = d["Name"] as? String, let cache = d["Cache name"] as? String,
+                  let active = d["Default Cache"] as? String, active == "yes" || active == "no",
+                  let expired = d["Expired"] as? String, expired == "yes" || expired == "no",
+                  let timestamp = d["Expires"] as? String, timestamp.utf8.count == 14,
+                  let exp = dateFormatter.date(from: timestamp),
+                  dateFormatter.string(from: exp) == timestamp else { throw KerberosError.invalidSnapshot }
             return Credential(
                 rawPrincipal: name,
                 cacheName: cache,
-                isDefault: (d["Default Cache"] as? String) == "yes",
-                isExpired: (d["Expired"] as? String) == "yes",
+                isDefault: active == "yes",
+                isExpired: expired == "yes",
                 expires: exp
             )
         }
+        guard Credential.isConsistentSnapshot(tickets) else { throw KerberosError.invalidSnapshot }
+        return tickets
     }
 }
 
 public enum Kerberos {
-    @discardableResult
-    static func run(_ path: String, _ args: [String]) throws -> String {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: path)
-        p.arguments = args
-        let out = Pipe(), err = Pipe()
-        p.standardOutput = out
-        p.standardError = err
-        try p.run()
-        let o = out.fileHandleForReading.readDataToEndOfFile()
-        let e = err.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        let so = String(decoding: o, as: UTF8.self)
-        let se = String(decoding: e, as: UTF8.self)
-        // klist exits 1 when there are no tickets; treat empty output as "none".
-        if p.terminationStatus != 0 {
-            if path.hasSuffix("klist"), p.terminationStatus == 1,
-               so.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "" }
-            throw KerberosError.commandFailed((path as NSString).lastPathComponent, p.terminationStatus, se)
-        }
-        return so
-    }
-
     /// All credential caches, default first.
     public static func list() throws -> [Credential] {
-        let creds = try KlistParser.parse(run("/usr/bin/klist", ["--list-all", "--json"]))
+        let output = try KerberosCommand.list.run()
+        let creds = try KlistParser.parse(output)
         return creds.sorted { $0.isDefault && !$1.isDefault }
     }
 
     /// Make the given credential cache the default one.
     public static func setDefault(_ c: Credential) throws {
-        try run("/usr/bin/kswitch", ["--cache=\(c.cacheName)"])
+        guard c.hasIdentity, c.isValid(at: Date()) else { throw KerberosError.invalidSnapshot }
+        _ = try KerberosCommand.select(c.cacheName).run()
     }
 
-    /// Switch only when a single valid credential for `realm` is available.
-    /// Returns the credential that was switched to, or nil if nothing changed.
+    /// A nil result means the requested realm already has a valid default.
     @discardableResult
     public static func ensureDefault(realm: String) throws -> Credential? {
-        let plan = SwitchPlan.evaluate(try list(), preferredRealm: realm, autoSwitch: true,
-                                       temporary: nil, now: Date())
-        if plan == .preferredAmbiguous { throw KerberosError.ambiguousRealm(realm) }
-        guard case let .switchToPreferred(target) = plan else { return nil }
-        try setDefault(target)
-        return target
+        try ensureDefault(realm: realm, list: list, setDefault: setDefault, now: Date.init)
+    }
+
+    static func ensureDefault(realm: String, list: () throws -> [Credential],
+                              setDefault: (Credential) throws -> Void, now: () -> Date) throws -> Credential? {
+        guard !realm.isEmpty, realm.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+            throw KerberosError.invalidRealm
+        }
+        let tickets = try list()
+        guard Credential.isConsistentSnapshot(tickets) else { throw KerberosError.invalidSnapshot }
+        switch SwitchPlan.evaluate(tickets, preferredRealm: realm, autoSwitch: true, temporary: nil, now: now()) {
+        case .noTickets: throw KerberosError.noTickets
+        case .preferredMissing: throw KerberosError.preferredMissing
+        case .preferredExpired: throw KerberosError.preferredExpired
+        case .preferredAmbiguous: throw KerberosError.ambiguousRealm
+        case .preferredActive: return nil
+        case .switchToPreferred(let target):
+            try setDefault(target)
+            guard try target.isConfirmedDefault(in: list(), at: now()) else { throw KerberosError.notConfirmed }
+            return target
+        default: throw KerberosError.notConfirmed
+        }
     }
 }

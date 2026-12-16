@@ -18,6 +18,8 @@ import Testing
         #expect(Set(all.map(\.preferenceKey)).count == all.count)
         #expect(Set(all.map(\.identifier)).count == all.count)
         #expect(NotificationKind.expiry.preferenceKey == "expiryNotifications")
+        #expect(NotificationKind.launchBlocked.preferenceKey == "notifications.sapBlocked")
+        #expect(NotificationKind.launchBlocked.title == "Application launch blocked")
         for kind in all {
             #expect(!kind.title.isEmpty && !kind.body.isEmpty)
             #expect(!kind.identifier.hasPrefix("expiry."))

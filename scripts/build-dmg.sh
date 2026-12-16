@@ -3,18 +3,25 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
+case "${1:-}" in
+  ""|--prepare)
+    if [[ ! -x build/dmg-env/bin/dmgbuild ]]; then
+      python3 -m venv build/dmg-env
+    fi
+    build/dmg-env/bin/python -m pip install --disable-pip-version-check --require-hashes \
+      --only-binary=:all: -r Resources/Installer/requirements.txt
+    swift scripts/render-installer.swift
+    if [[ "${1:-}" == --prepare ]]; then exit 0; fi
+    ;;
+  --prepared) ;;
+  *) echo "Usage: $0 [--prepare|--prepared]" >&2; exit 2 ;;
+esac
+
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 DMG="KerbSwitch.dmg"
 rm -f "build/$DMG" build/SHA256SUMS.txt
 
-if [[ ! -x build/dmg-env/bin/dmgbuild ]]; then
-  python3 -m venv build/dmg-env
-fi
-build/dmg-env/bin/python -m pip install --disable-pip-version-check --require-hashes \
-  --only-binary=:all: -r Resources/Installer/requirements.txt
-
-swift scripts/render-installer.swift
 cp -X build/Installer.png build/Installer@2x.png "$STAGE/"
 ditto -x -k build/KerbSwitch.zip "$STAGE"
 cd "$STAGE"
