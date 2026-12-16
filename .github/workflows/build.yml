@@ -15,6 +15,10 @@ on:
         description: Sign and notarize the current main commit without publishing a release
         type: boolean
         default: false
+      rehearsal_certificate:
+        description: Optional base64 DER public certificate for encrypted rehearsal downloads
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -63,7 +67,9 @@ jobs:
       - name: Scan tracked Python files with Bandit
         run: scripts/test-bandit.sh
       - name: Check release policy offline
-        run: python3 -I scripts/test-release.py
+        run: |
+          python3 -I scripts/test-release.py
+          python3 -I scripts/test-sbom.py
       - name: Check signing eligibility before requesting the signing environment
         if: steps.plan.outputs.sign == 'true'
         env:
@@ -85,10 +91,13 @@ jobs:
       - *python
       - name: Build universal app without distribution keys
         run: scripts/build-app.sh "$EXPECTED_VERSION"
+      - name: Test release signatures and reject altered files with a temporary key
+        run: scripts/test-update.sh
       - name: Verify the app without looking up Apple tools on PATH
         run: |
           python="$(command -v python3)"
           PATH=/var/empty "$python" -I scripts/verify-package.py app build/KerbSwitch.app
+          build/KerbSwitch.app/Contents/MacOS/KerbSwitch --help
       - name: Package and verify a local test build
         if: needs.test.outputs.sign != 'true'
         run: |
@@ -97,7 +106,7 @@ jobs:
       - name: Upload the test build
         if: needs.test.outputs.sign != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: &distribution
+        with:
           name: KerbSwitch
           path: |
             build/KerbSwitch.dmg
@@ -119,12 +128,19 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  release-dependencies:
+    needs: test
+    if: needs.test.outputs.sign == 'true'
+    uses: ./.github/workflows/osv-security.yml
+
   sign:
-    needs: [test, build]
+    needs: [test, build, release-dependencies]
     if: needs.test.outputs.sign == 'true'
     runs-on: macos-15
     timeout-minutes: 90
     environment: release-signing
+    outputs:
+      manifest_sha: ${{ steps.manifest.outputs.digest }}
     env:
       EXPECTED_VERSION: ${{ needs.test.outputs.version }}
     steps:
@@ -138,11 +154,16 @@ jobs:
         env:
           ZIP_SHA: ${{ needs.build.outputs.zip_sha }}
         run: |
+          scripts/prepare-sparkle.sh
           scripts/build-dmg.sh --prepare
           test "$ZIP_SHA" = "$(shasum -a 256 build/KerbSwitch.zip | cut -d ' ' -f1)"
           python3 -I scripts/verify-package.py zip build/KerbSwitch.zip
           ditto -x -k build/KerbSwitch.zip build
           python3 -I scripts/verify-package.py app build/KerbSwitch.app
+          # Only sign nested code taken from the checksum-verified SDK on this runner.
+          framework=build/KerbSwitch.app/Contents/Frameworks/Sparkle.framework
+          rm -rf "$framework"
+          /usr/bin/ditto --noextattr --norsrc build/sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework "$framework"
       - &refcheck
         name: Reconfirm current main and release tag
         env:
@@ -177,8 +198,57 @@ jobs:
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: scripts/verify.sh --notarized
+      - name: Measure the notarized binaries and verify the CycloneDX inventory
+        run: |
+          python3 -I scripts/generate-sbom.py
+          python3 -I scripts/generate-sbom.py --check
+      - *refcheck
+      - name: Sign the update archive, appcast and release checksums
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: scripts/sign-update.sh
+      - name: Verify the complete distribution with the public key
+        id: manifest
+        run: |
+          python3 -I scripts/generate-sbom.py --check
+          key="$(plutil -extract SUPublicEDKey raw Resources/Info.plist)"
+          cd build
+          swift ../scripts/verify-update.swift "$EXPECTED_VERSION" "$GITHUB_SHA" "$key"
+          echo "digest=$(shasum -a 256 SHA256SUMS.txt SHA256SUMS.txt.sig | shasum -a 256 | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Seal the rehearsal for its recipient
+        if: github.event_name == 'workflow_dispatch' && inputs.rehearsal_certificate != ''
+        env:
+          RECIPIENT: ${{ inputs.rehearsal_certificate }}
+        run: |
+          set -euo pipefail
+          cert="$RUNNER_TEMP/recipient.pem"
+          printf '%s' "$RECIPIENT" | /usr/bin/base64 -D | /usr/bin/openssl x509 -inform DER -out "$cert"
+          cd build
+          /usr/bin/tar -cf - KerbSwitch.dmg KerbSwitch.zip KerbSwitch.cdx.json SOURCE_COMMIT.txt \
+            THIRD_PARTY_LICENSES.txt appcast.xml SHA256SUMS.txt SHA256SUMS.txt.sig |
+            /usr/bin/openssl cms -encrypt -binary -aes256 -outform DER -out KerbSwitch.cms "$cert"
+      - name: Upload encrypted rehearsal
+        if: github.event_name == 'workflow_dispatch' && inputs.rehearsal_certificate != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: KerbSwitch-rehearsal
+          path: build/KerbSwitch.cms
+          if-no-files-found: error
+          retention-days: 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: *distribution
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: KerbSwitch
+          path: |
+            build/KerbSwitch.dmg
+            build/KerbSwitch.zip
+            build/KerbSwitch.cdx.json
+            build/THIRD_PARTY_LICENSES.txt
+            build/SOURCE_COMMIT.txt
+            build/appcast.xml
+            build/SHA256SUMS.txt
+            build/SHA256SUMS.txt.sig
+          if-no-files-found: error
 
   release:
     needs: [test, sign]
@@ -196,10 +266,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          MANIFEST_SHA: ${{ needs.sign.outputs.manifest_sha }}
         run: |
-          (cd dist && sha256sum --strict --check SHA256SUMS.txt)
+          (
+            cd dist
+            test "$MANIFEST_SHA" = "$(sha256sum SHA256SUMS.txt SHA256SUMS.txt.sig | sha256sum | cut -d ' ' -f1)"
+            test "$(cat SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
+            sha256sum --strict --check SHA256SUMS.txt
+          )
           scripts/check-release-ref.sh
           notes="$RUNNER_TEMP/notes.md"
           scripts/release-notes.sh "$GITHUB_REF_NAME" > "$notes"
           gh release create "$GITHUB_REF_NAME" --verify-tag --notes-file "$notes" \
-            --title "KerbSwitch ${GITHUB_REF_NAME#v}" dist/KerbSwitch.dmg dist/KerbSwitch.zip dist/SHA256SUMS.txt
+            --title "KerbSwitch ${GITHUB_REF_NAME#v}" dist/KerbSwitch.dmg dist/KerbSwitch.zip \
+            dist/KerbSwitch.cdx.json dist/SOURCE_COMMIT.txt dist/THIRD_PARTY_LICENSES.txt \
+            dist/appcast.xml dist/SHA256SUMS.txt dist/SHA256SUMS.txt.sig

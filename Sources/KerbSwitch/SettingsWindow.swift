@@ -7,9 +7,16 @@ final class SettingsWindow {
     private let window: NSWindow
     private let notifications: AppNotifications
 
-    init(notifications: AppNotifications, onChange: @escaping () -> Void) {
+    init(notifications: AppNotifications, updates: AppUpdates, onChange: @escaping () -> Void) {
         self.notifications = notifications
-        let content = NotificationSettings(notifications: notifications, onChange: onChange)
+        let content = TabView {
+            NotificationSettings(notifications: notifications, onChange: onChange)
+                .tabItem { Label("Notifications", systemImage: "bell") }
+            UpdateSettings(updates: updates)
+                .tabItem { Label("Updates", systemImage: "arrow.triangle.2.circlepath") }
+        }
+        .fixedSize()
+        .padding(12)
         let host = NSHostingController(rootView: content)
         window = PreferencesPanel(contentViewController: host)
         window.styleMask = [.titled, .closable]
@@ -152,5 +159,63 @@ private struct NotificationSettings: View {
         let pane = "x-apple.systempreferences:com.apple.Notifications-Settings.extension"
         let query = Bundle.main.bundleIdentifier.map { "?id=\($0)" } ?? ""
         if let url = URL(string: pane + query) { NSWorkspace.shared.open(url) }
+    }
+}
+
+@MainActor
+private struct UpdateSettings: View {
+    @ObservedObject var updates: AppUpdates
+    private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+
+    var body: some View {
+        VStack(spacing: 20) {
+            VStack(spacing: 5) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable().frame(width: 76, height: 76).accessibilityHidden(true)
+                Text("KerbSwitch").font(.title2.bold())
+                Text(version.map { "Version \($0)" } ?? "Development build").foregroundStyle(.secondary)
+            }
+
+            if let message = updates.unavailable {
+                Text(message).multilineTextAlignment(.center)
+            } else {
+                GroupBox {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Toggle(isOn: $updates.checksAutomatically) {
+                            Label("Automatically check for updates", systemImage: "arrow.triangle.2.circlepath")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        Divider()
+                        Toggle(isOn: $updates.installsAutomatically) {
+                            Label("Download and install on quit", systemImage: "arrow.down.circle")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .disabled(!updates.allowsInstallation)
+                    }
+                    .toggleStyle(.switch)
+                    .padding(8)
+                }
+                VStack(spacing: 6) {
+                    if updates.paused {
+                        Label("Updates pause during read-only diagnostics.", systemImage: "pause.circle")
+                    } else if updates.hasReminder {
+                        Label("An update is available.", systemImage: "arrow.down.circle.fill")
+                    }
+                    Button(updates.checkTitle, action: updates.check)
+                        .disabled(!updates.canCheck)
+                    Text(updates.lastCheck.map { "Last checked " + $0.formatted(date: .abbreviated, time: .shortened) }
+                         ?? "No checks yet")
+                        .foregroundStyle(.secondary).font(.callout)
+                }
+                Text("KerbSwitch checks GitHub daily when automatic checks are on. No ticket or account details are sent.")
+                    .multilineTextAlignment(.center).foregroundStyle(.secondary)
+            }
+            if let releases = URL(string: "https://github.com/FiraSenax/kerbswitch/releases") {
+                Link("View Releases on GitHub", destination: releases)
+            }
+        }
+        .padding(24)
+        .frame(width: 470)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }

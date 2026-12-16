@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 
 enum KerberosCommand {
-    case list, select(String)
+    case list, select(String), platformState
 
     func run() throws -> String {
         let process = Process()
@@ -13,13 +13,17 @@ enum KerberosCommand {
         case .select(let cache):
             process.executableURL = URL(fileURLWithPath: "/usr/bin/kswitch")
             process.arguments = ["--cache=\(cache)"]
+        case .platformState:
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/app-sso")
+            process.arguments = ["platform", "-s"]
+            return try run(process, byteLimit: 256 * 1024)
         }
         return try run(process)
     }
 
     private var failure: KerberosError {
         switch self {
-        case .list: return .readFailed
+        case .list, .platformState: return .readFailed
         case .select: return .switchFailed
         }
     }

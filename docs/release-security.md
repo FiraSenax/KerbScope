@@ -1,99 +1,135 @@
 # Release security
 
-The workflow tests and compiles KerbSwitch without distribution credentials. A
-signed rehearsal must come from the current tip of `main`. A release must have
-a numeric `vX.Y.Z` tag pointing to that same commit. The workflow checks the
-checkout, event SHA and live refs before requesting the signing environment,
-before signing each artifact and before publishing. A missing ref, a changed
-commit or an unavailable API stops the run. Both lightweight and single-level
-annotated tags are supported.
+## Verify a release from 0.5.0 onward
 
-The signing job runs on a separate macOS runner. It checks the SHA-256 digest
-from the build job, the ZIP inventory and the extracted app before importing
-the Developer ID. Each signing step imports a non-exportable key into a new
-temporary keychain and deletes the keychain on exit. Compiling, installing
-dependencies, creating the DMG and submitting to Apple run outside those
-steps. Use the **KerbSwitch** artifact for distribution. The one-day
-**unsigned-input** artifact is an intermediate ZIP for the signing job.
+Start with a trusted, clean checkout of the expected release commit on macOS.
+Confirm the version, commit and Developer ID team independently of the
+downloads. The verifier uses the Sparkle public key from that checkout.
+If you suspect a key compromise, stop and follow the [security policy](../SECURITY.md).
 
-## Release notes
+Place all eight published files in `build/`. Set `EXPECTED_VERSION` to the
+numeric version without the leading `v` and `APPLE_TEAM_ID` to the trusted team.
+Run from the repository root with Xcode and Python 3.13 available.
 
-Put reviewed notes in `docs/releases/vX.Y.Z.md` before merging the release
-commit. With no matching file, the workflow uses GitHub's changelog and
-omits the first-contribution section. Review the rendered release and
-compare the SHA-256 digests of the published files.
+```bash
+(
+  set -eu
+  export EXPECTED_VERSION="${EXPECTED_VERSION:?Set the release version}"
+  export APPLE_TEAM_ID="${APPLE_TEAM_ID:?Set the trusted team}"
+  GITHUB_SHA="$(git rev-parse HEAD)"
+  export GITHUB_SHA
+  test -s build/SHA256SUMS.txt.sig
+  scripts/prepare-sparkle.sh
+  scripts/verify.sh --notarized
+  python3 -I scripts/generate-sbom.py --check
+)
+```
+
+Keep the signature presence check. The build also uses `verify.sh` before
+signing the checksums. Published releases must pass all three checks.
+
+1. The [Swift verifier](../scripts/verify-update.swift) checks
+   `SHA256SUMS.txt.sig` against a versioned header and the exact bytes of
+   `SHA256SUMS.txt`. It checks the hashes of
+   `KerbSwitch.dmg`, `KerbSwitch.zip`, `KerbSwitch.cdx.json`, `SOURCE_COMMIT.txt`,
+   `THIRD_PARTY_LICENSES.txt` and `appcast.xml`. It also verifies the source
+   revision, feed signature, release URL, archive size and ZIP signature.
+2. The package verifier uses the checksum-pinned SDK fetched by SwiftPM.
+   It checks the ZIP inventory, mounts the DMG read-only,
+   compares both app copies and validates the stapled notarization tickets.
+   It checks the app and nested code for the expected identifiers, Developer ID
+   team, arm64 and x86_64 slices, hardened runtime and absence of entitlements.
+3. The CycloneDX 1.6 check remeasures the shipped executables and archives.
+   The [inventory](../scripts/generate-sbom.py) covers the app, Sparkle and
+   its four helper binaries. Changed license notices require review.
+   Build tools and macOS system libraries are outside its scope. The source
+   revision identifies the claimed checkout. Proving reproducibility would
+   require an independent rebuild.
+
+## Release controls
+
+The [build workflow](../.github/workflows/build.yml) uses separate runners for
+testing, building, signing and publishing. Pull requests and ordinary builds
+have no distribution credentials. Use the published release assets for
+installation. Test artifacts and the one-day `unsigned-input` ZIP are
+intermediate builds.
+
+1. Merge reviewed notes in `docs/releases/vX.Y.Z.md` with the release commit.
+   The fallback uses GitHub's changelog without the first-contribution section.
+2. Run a signed rehearsal from the tip of `main` with the intended version.
+   Manual runs never publish. A recipient's base64 DER public certificate
+   enables a one-day encrypted rehearsal artifact. Without it the workflow
+   skips the signed artifact upload. Treat the certificate as public and
+   confirm the recipient before submitting the workflow.
+3. Create a numeric `vX.Y.Z` tag on that same commit. The workflow checks
+   the checkout, event SHA, live `main` and applicable tag before granting
+   access to signing, before each signing stage and before publication.
+   If a tag becomes stale, use a fresh version. Never move a published tag.
+4. The signer validates the build digest and app inventory, replaces Sparkle
+   with its own checksum-verified copy and signs nested code first. Apple
+   notarization and stapling cover the app and DMG. The update signer then
+   signs the final ZIP, appcast and checksum manifest with Ed25519.
+5. The signing job verifies the complete distribution. The publishing job
+   compares the transferred manifest and signature against the signing job's
+   digest, checks the revision and hashes, then creates the GitHub release.
+   Recheck the public downloads using the procedure above.
+
+Only the `release-signing` environment should hold signing material. Limit it
+to `main` and `v*` tags. Leave `test-build` free of credentials. The signing
+steps use temporary keychains with non-exportable Developer ID imports.
+The update script passes its key from the environment to Sparkle through
+standard input. Apple tools receive passwords as process arguments during
+certificate import and notarization. Other processes on the same runner
+could observe them. Use disposable runners, disable debug tracing and review
+every action and script that runs there. A compromised runner could affect
+both signatures.
+
+If the update key is compromised, suspend publication and add the lowercase
+SHA-256 of its raw public key bytes to `Resources/revoked-update-keys.json`
+on `main`. Keep earlier entries. Publish a security advisory and distribute
+a verified replacement with a new key for manual installation. The public
+list relies on HTTPS and repository access controls. Someone controlling
+that list could interrupt updates or withhold a new revocation.
+
+## Repository protections
+
+The [ruleset files](../.github/rulesets) are disabled import templates. Verify
+the following controls in GitHub after applying changes.
+
+- `main` requires an up-to-date pull request, resolved conversations and seven
+  GitHub Actions checks. These are `test`, `build`, `dependency-review`,
+  `osv-scan`, `Analyze (actions)`, `Analyze (python)` and `Analyze (swift)`.
+  Code scanning also blocks CodeQL errors and security alerts rated high or
+  critical. Force pushes and deletion are blocked.
+- Dependency review targets newly introduced vulnerabilities of moderate
+  severity or higher. OSV checks the pinned Sparkle and Python dependencies
+  on pull requests, daily and before signing. It sends public package names,
+  ecosystems and versions to OSV. An advisory, invalid response or outage
+  blocks that check. CodeQL covers Swift, Python and Actions. Shell scripts
+  still need manual review.
+- Only repository administrators can create `v*` tags. A separate rule blocks
+  tag updates and deletion without bypass. Tag protection alone leaves release
+  assets mutable. The single-maintainer policy permits self-merge. Require an
+  independent reviewer for sensitive changes when one is available.
 
 ## Local checks
 
-Run these checks at the repository root. The tests use fake Git and GitHub
-responses, a synthetic ZIP and the local ruleset files. They need no secrets,
-GitHub access or changes to keychains.
+The release and inventory tests use offline fixtures. Run from the repository root.
 
 ```bash
 python3 -I scripts/test-release.py
+python3 -I scripts/test-sbom.py
 for script in scripts/*.sh; do bash -n "$script" || exit 1; done
-actionlint .github/workflows/build.yml
+actionlint .github/workflows/*.yml
 ```
 
-The Python checks validate the intended rules and job names. Only GitHub can
-confirm that a specific account supports the rules, that an import succeeds
-and which actors have permission to bypass them.
+For the network-dependent checks, run `scripts/test-bandit.sh`,
+`scripts/check-dependencies.sh`, `swift test` and `scripts/prepare-sparkle.sh`.
+Then `scripts/test-update.sh` uses that SDK and an ephemeral test key to
+exercise update signatures and reject altered files.
 
-Run `scripts/test-bandit.sh` on macOS with Python 3.13 and `jq` to reproduce
-the Bandit step of the required `test` job. It downloads hash-checked wheels
-into a temporary environment and scans every Git-tracked `.py` file. Stage
-new scripts before testing locally. Findings at any severity, parsing errors
-and missing files fail the check. The subprocess exceptions identify the
-reviewed lines and rules (`B404` or `B603`) with a reason at each site.
-
-To verify existing notarized archives, put the DMG and ZIP in `build/` and
-set `EXPECTED_VERSION` and `APPLE_TEAM_ID` independently from trusted release
-records. Then run `scripts/verify.sh --notarized`. Verification requires the
-expected Developer ID team and the fixed bundle ID `io.github.kerbswitch`.
-Both copies must have the expected version, the two supported architectures,
-hardened runtime, no entitlements and the exact file inventory. The check
-mounts the DMG read-only and writes fresh checksums. Compare any previously
-issued checksums separately before replacing them.
-
-## GitHub protections to activate separately
-
-**The JSON templates are disabled and have no effect on a repository by
-themselves.** A matching commit proves ref consistency. Review and access
-controls decide who can put code on those refs. Someone able to change an
-unprotected workflow could also change its checks.
-
-1. If your repository supports rulesets, first run the updated PR checks.
-   Confirm that the checks are named `test` and `build` and come from GitHub
-   Actions. Review the [branch template](../.github/rulesets/main.json) and
-   [creation rule](../.github/rulesets/release-tags.json) together with the
-   [existing tag protection](../.github/rulesets/immutable-tags.json) under
-   **Settings → Rules → Rulesets**. Import each as disabled. Check target
-   patterns, providers and bypass actors in the UI before activating the rules.
-2. The branch template requires a PR, resolved review conversations, an
-   up-to-date branch and both checks. It blocks force pushes and deletion.
-   It allows a sole maintainer to merge their own passing PR. Where a second
-   reviewer is available, require an independent approval and review changes
-   to workflows, packaging scripts and the rules themselves.
-3. The creation template restricts new `v*` tags to the repository
-   administrator role. Confirm that your release operator has this role
-   or designate a trusted release identity before activation. Activate
-   both tag templates. The second blocks movement and deletion of existing
-   release tags with no bypass. Protect release assets separately by enabling
-   immutable releases where available.
-4. Keep signing credentials only in the `release-signing` environment. Allow
-   the `main` branch and `v*` tags only. Leave `test-build` free of credentials.
-   Where supported and staffed, require an independent reviewer for signing
-   and disable administrative bypass. Verify the SHA before approving.
-   See [GitHub environment controls](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments).
-5. If these controls are unavailable, restrict repository write access and
-   review the exact commit and scripts before enabling signing. Use a manual
-   signed rehearsal from `main` to validate the setup before a release. If
-   `main` advances during signing, review the new commit and use a fresh
-   version for a new release attempt. Never move a published tag.
-
-The existing six secrets still work. With app-specific passwords, the
-noninteractive Apple tools receive passwords as process arguments during
-certificate import and notarization. This leaves a residual risk on a
-shared host. Keep signing on disposable hosted runners, avoid debug tracing
-and use a Keychain profile for local notarization. Avoid putting a literal
-password in a command or shell history. See [GitHub guidance on secrets](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets?tool=cli).
+Bandit installs hash-checked wheels into a temporary environment and uses
+`jq` to check coverage. Stage new Python files before testing locally.
+Findings at any severity, parsing errors and missing tracked files fail
+`test`. Reviewed exceptions for `B404` and `B603` document the specific
+subprocess calls and imports at each site.

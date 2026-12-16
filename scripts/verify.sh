@@ -9,6 +9,12 @@ case "${1:-}" in
   *) echo "Usage: $0 [--notarized]" >&2; exit 2 ;;
 esac
 
+if [[ -e SHA256SUMS.txt.sig ]]; then
+  key="$(/usr/bin/plutil -extract SUPublicEDKey raw ../Resources/Info.plist)"
+  /usr/bin/swift ../scripts/verify-update.swift "${EXPECTED_VERSION:?Missing release version}" \
+    "${GITHUB_SHA:?Missing source revision}" "$key"
+fi
+
 stage="$(mktemp -d)"
 volume="$stage/volume"
 cleanup() {
@@ -27,10 +33,14 @@ if [[ "${1:-}" == --notarized ]]; then
 fi
 hdiutil attach -nobrowse -readonly -mountpoint "$volume" -quiet KerbSwitch.dmg
 "${check[@]}" volume "$volume"
-diff -qr "$stage/KerbSwitch.app" "$volume/KerbSwitch.app"
+diff --no-dereference -qr "$stage/KerbSwitch.app" "$volume/KerbSwitch.app"
 if [[ "${1:-}" == --notarized ]]; then
   xcrun stapler validate "$stage/KerbSwitch.app"
   xcrun stapler validate "$volume/KerbSwitch.app"
 fi
-shasum -a 256 KerbSwitch.dmg KerbSwitch.zip > SHA256SUMS.txt
-cat SHA256SUMS.txt
+if [[ -e SHA256SUMS.txt.sig ]]; then
+  shasum -a 256 -c SHA256SUMS.txt
+else
+  shasum -a 256 KerbSwitch.dmg KerbSwitch.zip > SHA256SUMS.txt
+  cat SHA256SUMS.txt
+fi

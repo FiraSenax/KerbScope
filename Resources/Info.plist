@@ -9,6 +9,18 @@
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>__VERSION__</string>
   <key>CFBundleVersion</key><string>__VERSION__</string>
+  <key>KerbSwitchSourceCommit</key><string>__COMMIT__</string>
+  <key>SUFeedURL</key><string>https://github.com/FiraSenax/kerbswitch/releases/latest/download/appcast.xml</string>
+  <key>SUPublicEDKey</key><string>56Cd4tY7z7SL+bVhFkOc3Q+2i3+x+Oi+x2qsmmjaMGM=</string>
+  <key>SUEnableAutomaticChecks</key><true/>
+  <key>SUScheduledCheckInterval</key><integer>86400</integer>
+  <key>SUAutomaticallyUpdate</key><false/>
+  <key>SURequireSignedFeed</key><true/>
+  <key>SURequireFeedBundleIdentifier</key><true/>
+  <key>SUVerifyUpdateBeforeExtraction</key><true/>
+  <key>SUAllowsKeyRotationBeforeExtraction</key><false/>
+  <key>SUAllowsPackageUpdates</key><false/>
+  <key>SUSendsSystemProfile</key><false/>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
