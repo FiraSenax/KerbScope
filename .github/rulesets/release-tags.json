@@ -1,5 +1,5 @@
 {
-  "name": "KerbSwitch release tag creation",
+  "name": "KerbScope release tag creation",
   "target": "tag",
   "enforcement": "disabled",
   "bypass_actors": [

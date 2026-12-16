@@ -2,15 +2,15 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>KerbSwitch</string>
-  <key>CFBundleDisplayName</key><string>KerbSwitch</string>
+  <key>CFBundleName</key><string>KerbScope</string>
+  <key>CFBundleDisplayName</key><string>KerbScope</string>
   <key>CFBundleIdentifier</key><string>__BUNDLE_ID__</string>
-  <key>CFBundleExecutable</key><string>KerbSwitch</string>
+  <key>CFBundleExecutable</key><string>KerbScope</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>__VERSION__</string>
   <key>CFBundleVersion</key><string>__VERSION__</string>
-  <key>KerbSwitchSourceCommit</key><string>__COMMIT__</string>
-  <key>SUFeedURL</key><string>https://github.com/FiraSenax/kerbswitch/releases/latest/download/appcast.xml</string>
+  <key>KerbScopeSourceCommit</key><string>__COMMIT__</string>
+  <key>SUFeedURL</key><string>https://github.com/FiraSenax/KerbScope/releases/latest/download/appcast.xml</string>
   <key>SUPublicEDKey</key><string>56Cd4tY7z7SL+bVhFkOc3Q+2i3+x+Oi+x2qsmmjaMGM=</string>
   <key>SUEnableAutomaticChecks</key><true/>
   <key>SUScheduledCheckInterval</key><integer>86400</integer>

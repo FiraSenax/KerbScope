@@ -10,10 +10,10 @@ ln -s "$PWD/build/sparkle" "$stage/build/sparkle"
 swiftc scripts/verify-update.swift -o "$stage/verify"
 cd "$stage"
 export EXPECTED_VERSION=1.2.3 GITHUB_SHA=1234567890123456789012345678901234567890
-printf 'zip fixture' > build/KerbSwitch.zip
-printf 'dmg fixture' > build/KerbSwitch.dmg
-printf '{}' > build/KerbSwitch.cdx.json
-(cd build && shasum -a 256 KerbSwitch.dmg KerbSwitch.zip > SHA256SUMS.txt)
+printf 'zip fixture' > build/KerbScope.zip
+printf 'dmg fixture' > build/KerbScope.dmg
+printf '{}' > build/KerbScope.cdx.json
+(cd build && shasum -a 256 KerbScope.dmg KerbScope.zip > SHA256SUMS.txt)
 pair="$(swift -e '
 import CryptoKit
 import Foundation
@@ -34,7 +34,7 @@ reject() {
 verify "$EXPECTED_VERSION" "$GITHUB_SHA"
 reject 1.2.4 "$GITHUB_SHA"
 reject "$EXPECTED_VERSION" 0123456789012345678901234567890123456789
-for file in KerbSwitch.zip appcast.xml KerbSwitch.cdx.json SHA256SUMS.txt SHA256SUMS.txt.sig; do
+for file in KerbScope.zip appcast.xml KerbScope.cdx.json SHA256SUMS.txt SHA256SUMS.txt.sig; do
   cp "$file" "$file.good"
   printf x >> "$file"
   reject "$EXPECTED_VERSION" "$GITHUB_SHA"

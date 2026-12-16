@@ -1,5 +1,5 @@
 #!/bin/bash
-# Inspect exactly what a user would extract or mount, without launching KerbSwitch.
+# Inspect exactly what a user would extract or mount, without launching KerbScope.
 set -euo pipefail
 cd "$(dirname "$0")/../build"
 check=(python3 -I ../scripts/verify-package.py)
@@ -24,23 +24,23 @@ cleanup() {
   rm -rf "$stage"
 }
 trap cleanup EXIT
-"${check[@]}" zip KerbSwitch.zip
-ditto -x -k KerbSwitch.zip "$stage"
-"${check[@]}" app "$stage/KerbSwitch.app"
+"${check[@]}" zip KerbScope.zip
+ditto -x -k KerbScope.zip "$stage"
+"${check[@]}" app "$stage/KerbScope.app"
 if [[ "${1:-}" == --notarized ]]; then
-  "${check[@]}" dmg KerbSwitch.dmg
-  xcrun stapler validate KerbSwitch.dmg
+  "${check[@]}" dmg KerbScope.dmg
+  xcrun stapler validate KerbScope.dmg
 fi
-hdiutil attach -nobrowse -readonly -mountpoint "$volume" -quiet KerbSwitch.dmg
+hdiutil attach -nobrowse -readonly -mountpoint "$volume" -quiet KerbScope.dmg
 "${check[@]}" volume "$volume"
-diff --no-dereference -qr "$stage/KerbSwitch.app" "$volume/KerbSwitch.app"
+diff --no-dereference -qr "$stage/KerbScope.app" "$volume/KerbScope.app"
 if [[ "${1:-}" == --notarized ]]; then
-  xcrun stapler validate "$stage/KerbSwitch.app"
-  xcrun stapler validate "$volume/KerbSwitch.app"
+  xcrun stapler validate "$stage/KerbScope.app"
+  xcrun stapler validate "$volume/KerbScope.app"
 fi
 if [[ -e SHA256SUMS.txt.sig ]]; then
   shasum -a 256 -c SHA256SUMS.txt
 else
-  shasum -a 256 KerbSwitch.dmg KerbSwitch.zip > SHA256SUMS.txt
+  shasum -a 256 KerbScope.dmg KerbScope.zip > SHA256SUMS.txt
   cat SHA256SUMS.txt
 fi

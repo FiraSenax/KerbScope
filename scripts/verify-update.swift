@@ -23,9 +23,9 @@ func verify(version: String, revision: String, publicKey: String) throws {
     let manifest = try read("SHA256SUMS.txt")
     let signature = String(decoding: try read("SHA256SUMS.txt.sig"), as: UTF8.self)
         .trimmingCharacters(in: .whitespacesAndNewlines)
-    let payload = Data("KerbSwitch release checksums v1\nv\(version)\n".utf8) + manifest
+    let payload = Data("KerbScope release checksums v1\nv\(version)\n".utf8) + manifest
     require(key.isValidSignature(Data(base64Encoded: signature) ?? Data(), for: payload), "Invalid checksum signature.")
-    let names = ["KerbSwitch.dmg", "KerbSwitch.zip", "KerbSwitch.cdx.json", "SOURCE_COMMIT.txt",
+    let names = ["KerbScope.dmg", "KerbScope.zip", "KerbScope.cdx.json", "SOURCE_COMMIT.txt",
                  "THIRD_PARTY_LICENSES.txt", "appcast.xml"]
     let expected = try names.map { name -> String in
         let hash = SHA256.hash(data: try read(name)).map { String(format: "%02x", $0) }.joined()
@@ -59,8 +59,8 @@ func verify(version: String, revision: String, publicKey: String) throws {
     require(bundle == "io.github.kerbswitch" && feedVersion == version && shortVersion == version && minimum == "13.0",
             "Wrong appcast identifier, version or system requirement.")
     let file = try element(item, "enclosure")
-    let archive = try read("KerbSwitch.zip")
-    let url = "https://github.com/FiraSenax/kerbswitch/releases/download/v\(version)/KerbSwitch.zip"
+    let archive = try read("KerbScope.zip")
+    let url = "https://github.com/FiraSenax/KerbScope/releases/download/v\(version)/KerbScope.zip"
     require(file.attribute(forName: "url")?.stringValue == url && (1...50*1024*1024).contains(archive.count)
             && file.attribute(forName: "length")?.stringValue == String(archive.count), "Invalid archive reference.")
     let zipSignature = Data(base64Encoded: file.attribute(forName: "sparkle:edSignature")?.stringValue ?? "") ?? Data()
@@ -71,7 +71,7 @@ let args = CommandLine.arguments
 require(args.count == 4, "Expected version, commit and public key.")
 do {
     try verify(version: args[1], revision: args[2], publicKey: args[3])
-    print("Verified KerbSwitch \(args[1]), its release files and Sparkle signatures.")
+    print("Verified KerbScope \(args[1]), its release files and Sparkle signatures.")
 } catch {
     require(false, "Invalid release data or public key.")
 }

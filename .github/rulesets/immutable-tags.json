@@ -1,5 +1,5 @@
 {
-  "name": "KerbSwitch published tag protection",
+  "name": "KerbScope published tag protection",
   "target": "tag",
   "enforcement": "disabled",
   "bypass_actors": [],

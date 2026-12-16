@@ -1,0 +1,78 @@
+import Foundation
+import KerbScopeCore
+import Testing
+
+@Suite struct NotificationTests {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let entra = "KERBEROS.MICROSOFTONLINE.COM"
+
+    private func ticket(_ realm: String, user: String = "alice", cache: String = "cache",
+                        active: Bool = true, remaining: TimeInterval = 3600) -> Credential {
+        Credential(rawPrincipal: "\(user)@\(realm)", cacheName: cache, isDefault: active,
+                   isExpired: false, expires: now.addingTimeInterval(remaining))
+    }
+
+    @Test func independentPreferencesPreserveTheExpirySetting() {
+        let all = NotificationKind.allCases
+        #expect(all.count == 6)
+        #expect(Set(all.map(\.preferenceKey)).count == all.count)
+        #expect(Set(all.map(\.identifier)).count == all.count)
+        #expect(NotificationKind.expiry.preferenceKey == "expiryNotifications")
+        #expect(NotificationKind.launchBlocked.preferenceKey == "notifications.sapBlocked")
+        #expect(NotificationKind.launchBlocked.title == "Application launch blocked")
+        for kind in all {
+            #expect(!kind.title.isEmpty && !kind.body.isEmpty)
+            #expect(!kind.identifier.hasPrefix("expiry."))
+        }
+    }
+
+    @Test func firstObservationAndRepeatedChecksAreQuiet() {
+        var events = SwitchEvents()
+        let cloud = [ticket(entra)]
+        #expect(events.observe([]) == nil)
+        #expect(events.observe(cloud) == nil)
+        #expect(events.observe(cloud) == nil)
+        #expect(events.observe([ticket("CORP.EXAMPLE", active: false)]) == nil)
+        #expect(events.observe(cloud) == nil)
+    }
+
+    @Test func detectsExternalEntraChangesBeforeAutomaticCorrection() {
+        var events = SwitchEvents()
+        let work = [ticket("CORP.EXAMPLE")]
+        let cloud = [ticket(entra.lowercased())]
+        #expect(events.observe(work) == nil)
+        #expect(events.observe([]) == nil)
+        #expect(events.observe(cloud) == .entraDefault)
+        #expect(events.observe(cloud) == nil)
+        #expect(events.observe(work, intentional: true) == nil)
+        #expect(events.observe(cloud) == .entraDefault)
+    }
+
+    @Test func intentionalEntraSwitchDoesNotCauseAWarningOnTheNextPoll() {
+        var events = SwitchEvents()
+        let cloud = [ticket(entra)]
+        #expect(events.observe([ticket("WORK")]) == nil)
+        #expect(events.observe(cloud, intentional: true) == nil)
+        #expect(events.observe(cloud) == nil)
+        #expect(SwitchEvents.preferredSwitch(realm: entra.lowercased()) == nil)
+        #expect(SwitchEvents.preferredSwitch(realm: nil) == nil)
+        #expect(SwitchEvents.preferredSwitch(realm: "WORK") == .preferredSwitch)
+    }
+
+    @Test func automaticFailureRearmsAfterRecovery() {
+        var events = SwitchEvents()
+        #expect(events.automaticCheck(failed: true) == .automaticFailure)
+        #expect(events.automaticCheck(failed: true) == nil)
+        #expect(events.automaticCheck(failed: false) == nil)
+        #expect(events.automaticCheck(failed: true) == .automaticFailure)
+    }
+
+    @Test func verifyCacheAccountAndValidityBeforeReportingSuccess() {
+        let requested = ticket("WORK", active: false)
+        #expect(requested.isConfirmedDefault(in: [ticket("WORK")], at: now))
+        for other in [ticket("WORK", cache: "other"), ticket("WORK", user: "bob"),
+                      ticket(entra), ticket("WORK", remaining: 0), requested] {
+            #expect(!requested.isConfirmedDefault(in: [other], at: now))
+        }
+    }
+}

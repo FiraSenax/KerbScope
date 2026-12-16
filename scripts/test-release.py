@@ -128,10 +128,11 @@ esac
 
     def test_release_notes(self):
         script = ROOT / "scripts/release-notes.sh"
-        notes = subprocess.check_output([script, "v0.4.0"], text=True)  # nosec B603 # Fixed local release notes.
-        self.assertIn("KerbSwitch.dmg", notes)
-        self.assertIn("Intel", notes)
-        self.assertNotIn("New Contributors", notes)
+        for version, archive in (("v0.4.0", "KerbSwitch.dmg"), ("v0.6.0", "KerbScope.dmg")):
+            notes = subprocess.check_output([script, version], text=True)  # nosec B603 # Fixed local release notes.
+            self.assertIn(archive, notes)
+            self.assertIn("Intel", notes)
+            self.assertNotIn("New Contributors", notes)
         with tempfile.TemporaryDirectory() as temp:
             gh = Path(temp, "gh")
             gh.write_text("""#!/bin/bash
@@ -214,8 +215,8 @@ class PackageInventory(unittest.TestCase):
         self.pack()
         self.check_zip()
         self.check_app()
-        for name in ("other.txt", "../other.txt", "KerbSwitch.app/Contents/._Info.plist",
-                     "KerbSwitch.app/Contents/Frameworks/Sparkle.framework/Resources/new"):
+        for name in ("other.txt", "../other.txt", "KerbScope.app/Contents/._Info.plist",
+                     "KerbScope.app/Contents/Frameworks/Sparkle.framework/Resources/new"):
             with self.subTest(name=name), self.assertRaises(SystemExit):
                 self.pack(name)
                 self.check_zip()
@@ -247,7 +248,7 @@ class PackageInventory(unittest.TestCase):
         extra.unlink()
         info = self.app / "Contents/Info.plist"
         info.unlink()
-        info.symlink_to("MacOS/KerbSwitch")
+        info.symlink_to("MacOS/KerbScope")
         self.reject_both()
 
 

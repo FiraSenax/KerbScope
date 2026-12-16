@@ -14,10 +14,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = runpy.run_path(str(ROOT / "scripts/verify-package.py"))
-APP_URL = "https://github.com/FiraSenax/kerbswitch"
+APP_URL = "https://github.com/FiraSenax/KerbScope"
 SPARKLE_URL = "https://github.com/sparkle-project/Sparkle"
 FRAMEWORK = PACKAGE["FRAMEWORK"] + "/"
-OUTPUT = "KerbSwitch.cdx.json"
+OUTPUT = "KerbScope.cdx.json"
 
 # The mapping below was reviewed against these exact license files. Revisit it
 # when either notice changes. The Sparkle notice covers the whole upstream SDK.
@@ -70,7 +70,7 @@ def pin(root):
 def distributions(build, version):
     sums = regular(build / "SHA256SUMS.txt").read_text(encoding="utf-8").splitlines()
     refs = []
-    for name in ("KerbSwitch.zip", "KerbSwitch.dmg"):
+    for name in ("KerbScope.zip", "KerbScope.dmg"):
         value = digest(build / name)
         require([line for line in sums if line.endswith(" " + name)] == [f"{value}  {name}"],
                 f"Expected one verified checksum for {name}.")
@@ -83,9 +83,9 @@ def runtime(root, version, commit):
     """Measure files in the release ZIP, including the re-signed nested code."""
     build = root / "build"
     sdk = build / "sparkle"
-    archive = build / "KerbSwitch.zip"
+    archive = build / "KerbScope.zip"
     sparkle_version, url, checksum = pin(root)
-    require(digest(root / "LICENSE") == MIT_SHA, "Review the KerbSwitch license.")
+    require(digest(root / "LICENSE") == MIT_SHA, "Review the KerbScope license.")
     require(digest(sdk / "LICENSE") == SPARKLE_LICENSE_SHA, "Review the Sparkle third-party notices.")
     refs = distributions(build, version)
     PACKAGE["check_zip"](archive, PACKAGE["FILES"] | {"Contents/CodeResources"}, sdk)
@@ -102,20 +102,20 @@ def runtime(root, version, commit):
 
         app_info = info("Contents/Info.plist")
         require(app_info.get("CFBundleIdentifier") == PACKAGE["BUNDLE_ID"]
-                and app_info.get("CFBundleExecutable") == "KerbSwitch"
+                and app_info.get("CFBundleExecutable") == "KerbScope"
                 and app_info.get("CFBundleShortVersionString") == app_info.get("CFBundleVersion") == version
-                and app_info.get("KerbSwitchSourceCommit") == commit, "Wrong application, version or source revision.")
+                and app_info.get("KerbScopeSourceCommit") == commit, "Wrong application, version or source revision.")
         app = {
-            "type": "application", "name": "KerbSwitch", "version": version, "bom-ref": "kerbswitch",
-            "purl": f"pkg:github/firasenax/kerbswitch@v{version}",
+            "type": "application", "name": "KerbScope", "version": version, "bom-ref": "kerbscope",
+            "purl": f"pkg:github/firasenax/kerbscope@v{version}",
             "licenses": [{"license": {"id": "MIT"}}],
             "externalReferences": [
                 {"type": "vcs", "url": f"{APP_URL}/commit/{commit}"},
-                {"type": "license", "url": f"https://raw.githubusercontent.com/FiraSenax/kerbswitch/{commit}/LICENSE",
+                {"type": "license", "url": f"https://raw.githubusercontent.com/FiraSenax/KerbScope/{commit}/LICENSE",
                  "hashes": hashes(MIT_SHA)},
                 *refs,
             ],
-            **measured("Contents/MacOS/KerbSwitch"),
+            **measured("Contents/MacOS/KerbScope"),
         }
 
         # Model the helper binaries as files contained in one Sparkle framework.
@@ -148,7 +148,7 @@ def runtime(root, version, commit):
             {"type": "license", "url": f"https://raw.githubusercontent.com/sparkle-project/Sparkle/{sparkle_version}/LICENSE",
              "hashes": hashes(SPARKLE_LICENSE_SHA)},
         ],
-        "properties": [{"name": "kerbswitch:third-party-notice", "value": f"{item} ({license_id})"}
+        "properties": [{"name": "kerbscope:third-party-notice", "value": f"{item} ({license_id})"}
                        for item, license_id in NOTICES.items()],
         "components": helpers, **framework,
     }
@@ -173,9 +173,9 @@ def generate(root, version, commit, check=False):
         "metadata": {
             "timestamp": when.astimezone(timezone.utc).isoformat(timespec="seconds"),
             "component": app,
-            "tools": {"components": [{"type": "application", "name": "kerbswitch-sbom", "version": commit}]},
-            "properties": [{"name": "kerbswitch:source-commit", "value": commit},
-                           {"name": "kerbswitch:scope", "value": "Bundled macOS runtime binaries"}],
+            "tools": {"components": [{"type": "application", "name": "kerbscope-sbom", "version": commit}]},
+            "properties": [{"name": "kerbscope:source-commit", "value": commit},
+                           {"name": "kerbscope:scope", "value": "Bundled macOS runtime binaries"}],
         },
         "components": [sparkle],
         "dependencies": [{"ref": app["bom-ref"], "dependsOn": [sparkle["bom-ref"]]},

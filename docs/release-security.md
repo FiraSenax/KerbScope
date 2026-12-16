@@ -1,6 +1,6 @@
 # Release security
 
-## Verify a release from 0.5.0 onward
+## Verify a release from 0.6.0 onward
 
 Start with a trusted, clean checkout of the expected release commit on macOS.
 Confirm the version, commit and Developer ID team independently of the
@@ -31,7 +31,7 @@ signing the checksums. Published releases must pass all three checks.
 1. The [Swift verifier](../scripts/verify-update.swift) checks
    `SHA256SUMS.txt.sig` against a versioned header and the exact bytes of
    `SHA256SUMS.txt`. It checks the hashes of
-   `KerbSwitch.dmg`, `KerbSwitch.zip`, `KerbSwitch.cdx.json`, `SOURCE_COMMIT.txt`,
+   `KerbScope.dmg`, `KerbScope.zip`, `KerbScope.cdx.json`, `SOURCE_COMMIT.txt`,
    `THIRD_PARTY_LICENSES.txt` and `appcast.xml`. It also verifies the source
    revision, feed signature, release URL, archive size and ZIP signature.
 2. The package verifier uses the checksum-pinned SDK fetched by SwiftPM.

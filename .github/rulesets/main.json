@@ -1,5 +1,5 @@
 {
-  "name": "KerbSwitch main",
+  "name": "KerbScope main",
   "target": "branch",
   "enforcement": "disabled",
   "bypass_actors": [],

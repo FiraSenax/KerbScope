@@ -1,7 +1,7 @@
 {
-  "title": "KerbSwitch",
+  "title": "KerbScope",
   "format": "UDZO",
-  "icon": "KerbSwitch.app/Contents/Resources/AppIcon.icns",
+  "icon": "KerbScope.app/Contents/Resources/AppIcon.icns",
   "background": "Installer.png",
   "window": {
     "position": { "x": 180, "y": 120 },
@@ -10,7 +10,7 @@
   "icon-size": 112,
   "text-size": 13,
   "contents": [
-    { "x": 164, "y": 187, "type": "file", "path": "KerbSwitch.app" },
+    { "x": 164, "y": 187, "type": "file", "path": "KerbScope.app" },
     { "x": 508, "y": 187, "type": "link", "path": "/Applications" }
   ]
 }

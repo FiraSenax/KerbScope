@@ -24,8 +24,8 @@ for scale in 1...2 {
         ])
         text.draw(at: NSPoint(x: (bitmap.size.width - text.size().width) / 2, y: y))
     }
-    centered("KerbSwitch", at: 313, size: 34, weight: .bold)
-    centered("Drag KerbSwitch to Applications to install.", at: 288, size: 15, weight: .medium)
+    centered("KerbScope", at: 313, size: 34, weight: .bold)
+    centered("Drag KerbScope to Applications to install.", at: 288, size: 15, weight: .medium)
 
     let arrow = NSBezierPath()
     arrow.move(to: NSPoint(x: 300, y: 191))
