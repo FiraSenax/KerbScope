@@ -31,6 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         capture: { [weak self] in self?.checkAgain() },
         resume: { [weak self] in self?.resumeSwitching() })
     private lazy var platformSSO = PlatformSSOWindow()
+    private lazy var aboutPanel = AppPanel(title: "About KerbScope", content: AboutView())
     private lazy var settings = SettingsWindow(notifications: notifications, updates: updates) { [weak self] in
         self?.notifications.update(self?.credentials?.first(where: \.isDefault))
         self?.scheduleTimer()
@@ -376,7 +377,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         update.isEnabled = updates.canCheck
         update.toolTip = updates.unavailable ?? (readOnly ? "Updates pause during read-only diagnostics." : nil)
         menu.addItem(update)
-        menu.addItem(action("About KerbScope", #selector(about)))
+        let aboutItem = action("About KerbScope", #selector(about))
+        aboutItem.toolTip = "Version, developer and GitHub repository"
+        menu.addItem(aboutItem)
         menu.addItem(action("Quit", #selector(quit), key: "q"))
     }
 
@@ -601,12 +604,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @objc private func about() {
-        NSApp.activate(ignoringOtherApps: true)
-        NSApp.orderFrontStandardAboutPanel(options: [
-            .credits: NSAttributedString(string: "Inspect Kerberos ticket changes and choose your default on macOS."),
-        ])
-    }
+    @objc private func about() { aboutPanel.show() }
 
     @objc private func quit() { NSApp.terminate(nil) }
 

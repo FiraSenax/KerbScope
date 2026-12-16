@@ -4,7 +4,7 @@ import SwiftUI
 
 @MainActor
 final class SettingsWindow {
-    private let window: NSWindow
+    private let window: AppPanel
     private let notifications: AppNotifications
 
     init(notifications: AppNotifications, updates: AppUpdates, onChange: @escaping () -> Void) {
@@ -17,32 +17,12 @@ final class SettingsWindow {
         }
         .fixedSize()
         .padding(12)
-        let host = NSHostingController(rootView: content)
-        window = PreferencesPanel(contentViewController: host)
-        window.styleMask = [.titled, .closable]
-        window.title = "KerbScope Settings"
-        window.isReleasedWhenClosed = false
-        window.collectionBehavior = [.moveToActiveSpace]
-        window.setContentSize(host.view.fittingSize)
-        window.center()
+        window = AppPanel(title: "KerbScope Settings", content: content)
     }
 
     func show() {
         notifications.refreshAuthorization()
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
-    }
-}
-
-// An accessory app has no main menu to provide the standard Close shortcut.
-private final class PreferencesPanel: NSWindow {
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
-           event.charactersIgnoringModifiers == "w" {
-            performClose(nil)
-            return true
-        }
-        return super.performKeyEquivalent(with: event)
+        window.show()
     }
 }
 
@@ -165,16 +145,10 @@ private struct NotificationSettings: View {
 @MainActor
 private struct UpdateSettings: View {
     @ObservedObject var updates: AppUpdates
-    private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
 
     var body: some View {
         VStack(spacing: 20) {
-            VStack(spacing: 5) {
-                Image(nsImage: NSApp.applicationIconImage)
-                    .resizable().frame(width: 76, height: 76).accessibilityHidden(true)
-                Text("KerbScope").font(.title2.bold())
-                Text(version.map { "Version \($0)" } ?? "Development build").foregroundStyle(.secondary)
-            }
+            ProjectHeader(iconSize: 76)
 
             if let message = updates.unavailable {
                 Text(message).multilineTextAlignment(.center)
@@ -210,8 +184,9 @@ private struct UpdateSettings: View {
                 Text("KerbScope checks GitHub daily when automatic checks are on. No ticket or account details are sent.")
                     .multilineTextAlignment(.center).foregroundStyle(.secondary)
             }
-            if let releases = URL(string: "https://github.com/FiraSenax/KerbScope/releases") {
-                Link("View Releases on GitHub", destination: releases)
+            HStack(spacing: 20) {
+                Link("GitHub Repository", destination: Project.repository)
+                Link("Releases", destination: Project.releases)
             }
         }
         .padding(24)
