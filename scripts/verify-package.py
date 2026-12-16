@@ -63,6 +63,8 @@ def check_update_policy(info, deny_list):
             and all(isinstance(s, str) and re.fullmatch(r"[a-f0-9]{64}", s) for s in revoked),
             "Invalid update key fingerprint.")
     require(hashlib.sha256(key).hexdigest() not in revoked, "The update signing key is revoked.")
+    grace = info.get("SUSignedFeedFailureExpirationInterval")
+    require(type(grace) is int and grace == 0, "Signed feed failures must never expire.")
     for field in ("SURequireSignedFeed", "SURequireFeedBundleIdentifier", "SUVerifyUpdateBeforeExtraction"):
         require(info.get(field) is True, f"Missing update protection {field}.")
     for field in ("SUAutomaticallyUpdate", "SUAllowsKeyRotationBeforeExtraction", "SUAllowsPackageUpdates",

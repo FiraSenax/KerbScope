@@ -16,6 +16,7 @@
   <key>SUScheduledCheckInterval</key><integer>86400</integer>
   <key>SUAutomaticallyUpdate</key><false/>
   <key>SURequireSignedFeed</key><true/>
+  <key>SUSignedFeedFailureExpirationInterval</key><integer>0</integer>
   <key>SURequireFeedBundleIdentifier</key><true/>
   <key>SUVerifyUpdateBeforeExtraction</key><true/>
   <key>SUAllowsKeyRotationBeforeExtraction</key><false/>

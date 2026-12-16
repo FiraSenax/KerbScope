@@ -35,6 +35,9 @@ class ReleasePolicy(unittest.TestCase):
                 check({**info, name: not info[name]}, data)
         with self.assertRaises(SystemExit):
             check({**info, "SUFeedURL": "https://example.com/appcast.xml"}, data)
+        for value in (False, None, 1728000):
+            with self.subTest(value=value), self.assertRaises(SystemExit):
+                check({**info, "SUSignedFeedFailureExpirationInterval": value}, data)
 
     def test_main(self):
         main = json.loads((RULES / "main.json").read_text())

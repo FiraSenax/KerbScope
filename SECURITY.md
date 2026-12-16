@@ -25,6 +25,8 @@ opt in to **Download and install on quit**. New checks and relaunches pause
 during read-only diagnostics and active ticket operations.
 
 The updater requires a signed feed for KerbSwitch and a newer stable version.
+Feed signature failures never expire. Recovery requires a trusted manual
+installation if the signing key is lost.
 It accepts a full ZIP of up to 50 MiB at the matching GitHub release URL.
 Sparkle verifies the archive signature before extraction. See the
 [release verification steps](docs/release-security.md) for manual downloads.
