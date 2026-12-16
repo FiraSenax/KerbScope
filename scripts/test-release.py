@@ -2,7 +2,7 @@
 import json
 import runpy
 import stat
-import subprocess
+import subprocess  # nosec B404 # Exercise repository scripts with synthetic inputs.
 import tempfile
 import unittest
 import zipfile
@@ -70,7 +70,8 @@ esac
                            GITHUB_EVENT_NAME="push", GITHUB_REF="refs/tags/v1.2.3",
                            TAG=f"commit {sha}", ANNOTATION=other, RESOLVED=f"commit {sha}")
                 env.update(overrides)
-                result = subprocess.run([ROOT / "scripts/check-release-ref.sh"], env=env, capture_output=True)
+                # The ref check runs against the git and gh fixtures above.
+                result = subprocess.run([ROOT / "scripts/check-release-ref.sh"], env=env, capture_output=True)  # nosec B603
                 return result.returncode == 0
 
             self.assertTrue(allowed())
@@ -87,7 +88,7 @@ esac
 
     def test_release_notes(self):
         script = ROOT / "scripts/release-notes.sh"
-        notes = subprocess.check_output([script, "v0.4.0"], text=True)
+        notes = subprocess.check_output([script, "v0.4.0"], text=True)  # nosec B603 # Fixed local release notes.
         self.assertIn("KerbSwitch.dmg", notes)
         self.assertIn("Intel", notes)
         self.assertNotIn("New Contributors", notes)
@@ -106,7 +107,8 @@ EOF
 """)
             gh.chmod(0o700)
             env = dict(PATH=temp + ":/usr/bin:/bin", GH_REPO="test/repo")
-            result = subprocess.check_output([script, "v12345.0.0"], env=env, text=True)
+            # A fixed version exercises the fallback with the local gh fixture.
+            result = subprocess.check_output([script, "v12345.0.0"], env=env, text=True)  # nosec B603
             self.assertIn("Change by @owner", result)
             self.assertNotIn("New Contributors", result)
             self.assertNotIn("first contribution", result)
