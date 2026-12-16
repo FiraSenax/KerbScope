@@ -224,9 +224,11 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     }
 
     private func accepts(_ item: SUAppcastItem) -> Bool {
-        // This is the appcast signature. Sparkle verifies the archive separately.
+        // Reject incomplete offers up front. Sparkle verifies the archive bytes before extraction.
         guard let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
               item.signingValidationStatus == .succeeded, item.versionString == item.displayVersionString,
+              let enclosure = item.propertiesDictionary["enclosure"] as? [String: String],
+              let signature = enclosure["sparkle:edSignature"], Data(base64Encoded: signature)?.count == 64,
               item.installationType == "application", item.channel == nil, !item.isDeltaUpdate,
               item.deltaUpdates?.isEmpty != false, !item.isInformationOnlyUpdate else { return false }
         return UpdatePolicy.accepts(current: current, version: item.versionString,
