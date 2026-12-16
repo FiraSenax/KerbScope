@@ -1,93 +1,159 @@
-name: build
+name: Build KerbSwitch
+
 on:
   push:
     branches: [main]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      version:
+        description: Test build version (for example 0.2.0). Manual builds never publish a release.
+        type: string
+        default: "0.0.0"
+      notarize:
+        description: Sign and notarize on a trusted branch without publishing a release
+        type: boolean
+        default: false
+
 permissions:
   contents: read
+
 jobs:
-  build:
+  test:
     runs-on: macos-15
-    timeout-minutes: 45
-    environment: ${{ startsWith(github.ref, 'refs/tags/v') && 'release-signing' || 'test-build' }}
-    env:
-      SIGN_MAC: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.MACOS_CERTIFICATE_P12 != '' && secrets.MACOS_SIGN_IDENTITY != '' }}
+    timeout-minutes: 15
+    outputs:
+      sign: ${{ steps.plan.outputs.sign }}
+      version: ${{ steps.plan.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Select build type
+        id: plan
+        env:
+          NOTARIZE: ${{ inputs.notarize }}
+          TEST_VERSION: ${{ inputs.version }}
+        run: |
+          sign=false
+          version="${TEST_VERSION:-0.0.0}"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]]; then
+            sign=true
+            version="${GITHUB_REF_NAME#v}"
+          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$NOTARIZE" == true ]]; then
+            # The release-signing environment restricts which branches can deploy.
+            if [[ "$GITHUB_REF" != refs/heads/* ]]; then
+              echo "::error::Run the notarization check from a trusted branch"
+              exit 1
+            fi
+            sign=true
+          fi
+          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Use 1.2.3 for a test build or v1.2.3 for a release tag"
+            exit 1
+          fi
+          echo "sign=$sign" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Test
-        run: swift test
-      - name: Require signing secrets for release tags
-        if: startsWith(github.ref, 'refs/tags/v') && env.SIGN_MAC != 'true'
-        run: |
-          echo "::error::Release tag without MACOS_CERTIFICATE_P12 / MACOS_SIGN_IDENTITY in environment release-signing"
-          exit 1
-      - name: Import Developer ID certificate
-        if: env.SIGN_MAC == 'true'
+      - run: swift test
+
+  build:
+    needs: test
+    runs-on: macos-15
+    timeout-minutes: 90
+    environment: ${{ needs.test.outputs.sign == 'true' && 'release-signing' || 'test-build' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Import Developer ID into a temporary keychain
+        if: needs.test.outputs.sign == 'true'
         env:
           MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          CONFIGURED: ${{ secrets.MACOS_SIGN_IDENTITY != '' && secrets.APPLE_ID != '' && secrets.APPLE_TEAM_ID != '' && secrets.APPLE_APP_PASSWORD != '' }}
         run: |
-          KC="$RUNNER_TEMP/signing.keychain-db"
+          set -euo pipefail
+          if [[ "$CONFIGURED" != true || -z "$MACOS_CERTIFICATE_P12" || -z "$MACOS_CERTIFICATE_PASSWORD" ]]; then
+            echo "::error::Missing Apple credentials in release-signing. See README.md."
+            exit 1
+          fi
+          umask 077
+          KC="$RUNNER_TEMP/kerbswitch.keychain-db"
           KCPW="$(openssl rand -hex 24)"
           echo "::add-mask::$KCPW"
-          echo "$MACOS_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          trap 'rm -f "$RUNNER_TEMP/cert.p12"' EXIT
+          printf '%s' "$MACOS_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
           security create-keychain -p "$KCPW" "$KC"
-          security set-keychain-settings -lut 3600 "$KC"
+          security set-keychain-settings -lut 5400 "$KC"
           security unlock-keychain -p "$KCPW" "$KC"
           security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple: -s -k "$KCPW" "$KC" >/dev/null
-          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
-          rm -f "$RUNNER_TEMP/cert.p12"
+          security list-keychains -d user -s "$KC" "$HOME/Library/Keychains/login.keychain-db"
           echo "SIGN_KEYCHAIN=$KC" >> "$GITHUB_ENV"
-      - name: Build app
+      - name: Build universal app and ZIP
         env:
-          SIGN_ID: ${{ env.SIGN_MAC == 'true' && secrets.MACOS_SIGN_IDENTITY || '-' }}
-        run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          [[ "$GITHUB_REF" == refs/tags/v* ]] || VERSION="0.0.0-dev"
-          scripts/build-app.sh "$VERSION"
-      - name: Notarize and staple
-        if: env.SIGN_MAC == 'true'
-        env:
+          SIGN_ID: ${{ needs.test.outputs.sign == 'true' && secrets.MACOS_SIGN_IDENTITY || '-' }}
+          VERSION: ${{ needs.test.outputs.version }}
+        run: scripts/build-app.sh "$VERSION"
+      - name: Notarize app and rebuild ZIP with the stapled ticket
+        if: needs.test.outputs.sign == 'true'
+        env: &notary
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-        run: scripts/notarize.sh
-      - name: Checksums
-        run: (cd build && shasum -a 256 KerbSwitch.zip > SHA256SUMS.txt && cat SHA256SUMS.txt)
+        run: scripts/notarize.sh app
+      - name: Build drag-to-install disk image
+        env:
+          SIGN_ID: ${{ needs.test.outputs.sign == 'true' && secrets.MACOS_SIGN_IDENTITY || '-' }}
+        run: scripts/build-dmg.sh
+      - name: Notarize and staple disk image
+        if: needs.test.outputs.sign == 'true'
+        env: *notary
+        run: scripts/notarize.sh dmg
       - name: Clean up keychain
-        if: always() && env.SIGN_KEYCHAIN != ''
-        run: security delete-keychain "$SIGN_KEYCHAIN" || true
-      - uses: actions/upload-artifact@v4
+        if: always() && needs.test.outputs.sign == 'true'
+        run: |
+          KC="$RUNNER_TEMP/kerbswitch.keychain-db"
+          if [[ -f "$KC" ]]; then security delete-keychain "$KC"; fi
+      - name: Verify mounted image, ZIP and checksums
+        env:
+          SIGNED: ${{ needs.test.outputs.sign }}
+        run: |
+          if [[ "$SIGNED" == true ]]; then
+            scripts/verify.sh --notarized
+          else
+            scripts/verify.sh
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: KerbSwitch
           path: |
+            build/KerbSwitch.dmg
             build/KerbSwitch.zip
             build/SHA256SUMS.txt
           if-no-files-found: error
+
   release:
-    needs: build
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [test, build]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.test.outputs.sign == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: KerbSwitch
           path: dist
-      - name: Publish release
+      - name: Publish verified release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/KerbSwitch.zip dist/SHA256SUMS.txt --clobber
-          else
-            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
-              --title "KerbSwitch ${GITHUB_REF_NAME#v}" dist/KerbSwitch.zip dist/SHA256SUMS.txt
-          fi
+          cd dist
+          sha256sum --check SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+            --title "KerbSwitch ${GITHUB_REF_NAME#v}" KerbSwitch.dmg KerbSwitch.zip SHA256SUMS.txt

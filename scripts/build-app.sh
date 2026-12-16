@@ -1,37 +1,46 @@
 #!/bin/bash
-# Build KerbSwitch.app (and a zip) from the Swift package. Needs only the
-# Xcode Command Line Tools. Usage: scripts/build-app.sh [version]
+# Build the universal app and ZIP. Set SIGN_ID for Developer ID distribution.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 VERSION="${1:-0.1.0}"
 BUNDLE_ID="${BUNDLE_ID:-io.github.kerbswitch}"
-APP="build/KerbSwitch.app"
+if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+  echo "Expected a numeric version like 1.2.3" >&2
+  exit 1
+fi
 
 ARCHS=(--arch arm64 --arch x86_64)
-if ! swift build -c release "${ARCHS[@]}" 2>/dev/null; then
-  echo "Universal build not available, building for $(uname -m) only"
-  ARCHS=()
-  swift build -c release
-fi
-BIN="$(swift build -c release ${ARCHS[@]+"${ARCHS[@]}"} --show-bin-path)/KerbSwitch"
+swift build -c release "${ARCHS[@]}" --product KerbSwitch
+BIN="$(swift build -c release "${ARCHS[@]}" --show-bin-path)/KerbSwitch"
+for arch in arm64 x86_64; do
+  lipo "$BIN" -verify_arch "$arch"
+done
 
-rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN" "$APP/Contents/MacOS/KerbSwitch"
-sed -e "s/__VERSION__/$VERSION/g" -e "s/__BUNDLE_ID__/$BUNDLE_ID/g" \
-  Resources/Info.plist > "$APP/Contents/Info.plist"
-[[ -f Resources/AppIcon.icns ]] && cp Resources/AppIcon.icns "$APP/Contents/Resources/"
+# File providers can add Finder metadata while the bundle is being signed.
+STAGE="$(mktemp -d)"
+trap 'rm -rf "$STAGE"' EXIT
+APP="$STAGE/KerbSwitch.app"
+rm -rf build/KerbSwitch.app build/AppIcon.iconset
+rm -f build/KerbSwitch.zip build/KerbSwitch.dmg build/SHA256SUMS.txt
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" build/AppIcon.iconset
+cp -X "$BIN" "$APP/Contents/MacOS/KerbSwitch"
+cp -X Resources/Info.plist "$APP/Contents/Info.plist"
+plutil -replace CFBundleIdentifier -string "$BUNDLE_ID" "$APP/Contents/Info.plist"
+plutil -replace CFBundleShortVersionString -string "$VERSION" "$APP/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "$VERSION" "$APP/Contents/Info.plist"
+plutil -lint "$APP/Contents/Info.plist"
 
-# Ad-hoc signature by default. Set SIGN_ID to a Developer ID identity to sign
-# for distribution (hardened runtime + secure timestamp, ready for notarization).
-if [[ -n "${SIGN_ID:-}" && "$SIGN_ID" != "-" ]]; then
+swift scripts/render-icon.swift
+iconutil -c icns build/AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns"
+
+if [[ "${SIGN_ID:--}" != "-" ]]; then
   codesign --force --options runtime --timestamp --sign "$SIGN_ID" \
     ${SIGN_KEYCHAIN:+--keychain "$SIGN_KEYCHAIN"} "$APP"
 else
   codesign --force --options runtime --sign - "$APP"
 fi
 codesign --verify --strict --verbose=2 "$APP"
-
-(cd build && rm -f KerbSwitch.zip && ditto -c -k --keepParent KerbSwitch.app KerbSwitch.zip)
-echo "Built $APP and build/KerbSwitch.zip ($VERSION)"
+ditto -c -k --keepParent "$APP" build/KerbSwitch.zip
+ditto "$APP" build/KerbSwitch.app
+echo "Built build/KerbSwitch.app and build/KerbSwitch.zip ($VERSION)"

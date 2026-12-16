@@ -37,11 +37,13 @@ public struct Credential: Equatable, Sendable {
 public enum KerberosError: Error, LocalizedError {
     case commandFailed(String, Int32, String)
     case badOutput(String)
+    case ambiguousRealm(String)
 
     public var errorDescription: String? {
         switch self {
         case let .commandFailed(cmd, code, err): return "\(cmd) failed (\(code)): \(err)"
         case let .badOutput(msg): return "Unexpected klist output: \(msg)"
+        case let .ambiguousRealm(realm): return "Several valid tickets match \(realm). Choose one in KerbSwitch."
         }
     }
 }
@@ -114,8 +116,9 @@ public enum Kerberos {
         let so = String(decoding: o, as: UTF8.self)
         let se = String(decoding: e, as: UTF8.self)
         // klist exits 1 when there are no tickets; treat empty output as "none".
-        if p.terminationStatus != 0 && so.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            if path.hasSuffix("klist") { return "" }
+        if p.terminationStatus != 0 {
+            if path.hasSuffix("klist"), p.terminationStatus == 1,
+               so.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "" }
             throw KerberosError.commandFailed((path as NSString).lastPathComponent, p.terminationStatus, se)
         }
         return so
@@ -132,14 +135,14 @@ public enum Kerberos {
         try run("/usr/bin/kswitch", ["--cache=\(c.cacheName)"])
     }
 
-    /// If a valid credential for `realm` exists and is not the default, switch to it.
+    /// Switch only when a single valid credential for `realm` is available.
     /// Returns the credential that was switched to, or nil if nothing changed.
     @discardableResult
     public static func ensureDefault(realm: String) throws -> Credential? {
-        let creds = try list()
-        guard let target = creds.first(where: { $0.realm.caseInsensitiveCompare(realm) == .orderedSame && !$0.isExpired }),
-              !target.isDefault
-        else { return nil }
+        let plan = SwitchPlan.evaluate(try list(), preferredRealm: realm, autoSwitch: true,
+                                       temporary: nil, now: Date())
+        if plan == .preferredAmbiguous { throw KerberosError.ambiguousRealm(realm) }
+        guard case let .switchToPreferred(target) = plan else { return nil }
         try setDefault(target)
         return target
     }
