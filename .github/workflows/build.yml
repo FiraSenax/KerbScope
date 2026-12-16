@@ -82,6 +82,10 @@ jobs:
           python-version: "3.13"
       - name: Build universal app without distribution keys
         run: scripts/build-app.sh "$EXPECTED_VERSION"
+      - name: Verify the app without looking up Apple tools on PATH
+        run: |
+          python="$(command -v python3)"
+          PATH=/var/empty "$python" -I scripts/verify-package.py app build/KerbSwitch.app
       - name: Package and verify a local test build
         if: needs.test.outputs.sign != 'true'
         run: |
