@@ -14,7 +14,7 @@ ARCHS=(--arch arm64 --arch x86_64)
 swift build -c release "${ARCHS[@]}" --product KerbSwitch
 BIN="$(swift build -c release "${ARCHS[@]}" --show-bin-path)/KerbSwitch"
 for arch in arm64 x86_64; do
-  lipo "$BIN" -verify_arch "$arch"
+  /usr/bin/lipo "$BIN" -verify_arch "$arch"
 done
 
 # File providers can add Finder metadata while the bundle is being signed.
@@ -35,12 +35,12 @@ swift scripts/render-icon.swift
 iconutil -c icns build/AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns"
 
 if [[ "${SIGN_ID:--}" != "-" ]]; then
-  codesign --force --options runtime --timestamp --sign "$SIGN_ID" \
+  /usr/bin/codesign --force --options runtime --timestamp --sign "$SIGN_ID" \
     ${SIGN_KEYCHAIN:+--keychain "$SIGN_KEYCHAIN"} "$APP"
 else
-  codesign --force --options runtime --sign - "$APP"
+  /usr/bin/codesign --force --options runtime --sign - "$APP"
 fi
-codesign --verify --strict --verbose=2 "$APP"
+/usr/bin/codesign --verify --strict --verbose=2 "$APP"
 ditto -c -k --norsrc --noextattr --keepParent "$APP" build/KerbSwitch.zip
 ditto "$APP" build/KerbSwitch.app
 echo "Built build/KerbSwitch.app and build/KerbSwitch.zip ($VERSION)"

@@ -49,14 +49,14 @@ def check_volume(root):
 
 
 def check_signature(path, identifier, team, architectures=()):
-    command = ["codesign", "--verify", "--strict", "--all-architectures"]
+    command = ["/usr/bin/codesign", "--verify", "--strict", "--all-architectures"]
     if team:
         requirement = (f'=anchor apple generic and certificate leaf[subject.OU] = "{team}" '
                        'and certificate leaf[field.1.2.840.113635.100.6.1.13] exists')
         command.append("--test-requirement=" + requirement)
     subprocess.run([*command, path], check=True)
     for arch in architectures or (None,):
-        display = ["codesign", "--display"] + (["--arch", arch] if arch else [])
+        display = ["/usr/bin/codesign", "--display"] + (["--arch", arch] if arch else [])
         details = subprocess.check_output([*display, "--verbose=4", path],
                                           stderr=subprocess.STDOUT, text=True)
         require(f"Identifier={identifier}" in details.splitlines(), "Unexpected signing identifier.")
@@ -95,7 +95,7 @@ def check_app(app, files, version, team):
         require(info.get(key) == value, f"Unexpected {key}.")
     binary = app / "Contents/MacOS/KerbSwitch"
     require(os.access(binary, os.X_OK), "The application is not executable.")
-    arches = subprocess.check_output(["lipo", "-archs", binary], text=True).split()
+    arches = subprocess.check_output(["/usr/bin/lipo", "-archs", binary], text=True).split()
     require(sorted(arches) == ["arm64", "x86_64"], "Unexpected binary architectures.")
     check_signature(app, BUNDLE_ID, team, arches)
 

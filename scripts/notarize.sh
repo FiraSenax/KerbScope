@@ -21,8 +21,8 @@ cp -X "build/$archive" "$stage/"
 if [[ "$target" == *.app ]]; then
   ditto -x -k "$stage/$archive" "$stage"
 fi
-codesign --verify --strict "$stage/$target"
-if ! codesign --display --verbose=2 "$stage/$target" 2>&1 | grep '^Authority=Developer ID Application:'; then
+/usr/bin/codesign --verify --strict "$stage/$target"
+if ! /usr/bin/codesign --display --verbose=2 "$stage/$target" 2>&1 | grep '^Authority=Developer ID Application:'; then
   echo "Sign $target with a Developer ID Application certificate before notarizing." >&2
   exit 1
 fi

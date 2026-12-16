@@ -25,15 +25,15 @@ rm -f "build/$DMG" build/SHA256SUMS.txt
 cp -X build/Installer.png build/Installer@2x.png "$STAGE/"
 ditto -x -k build/KerbSwitch.zip "$STAGE"
 cd "$STAGE"
-codesign --verify --strict KerbSwitch.app
+/usr/bin/codesign --verify --strict KerbSwitch.app
 "$ROOT/build/dmg-env/bin/dmgbuild" -s "$ROOT/Resources/Installer/dmg.json" KerbSwitch "$DMG"
 hdiutil verify "$DMG"
 
 if [[ "${SIGN_ID:--}" != "-" ]]; then
   bundle_id="$(plutil -extract CFBundleIdentifier raw KerbSwitch.app/Contents/Info.plist)"
-  codesign --force --timestamp --identifier "$bundle_id.dmg" --sign "$SIGN_ID" \
+  /usr/bin/codesign --force --timestamp --identifier "$bundle_id.dmg" --sign "$SIGN_ID" \
     ${SIGN_KEYCHAIN:+--keychain "$SIGN_KEYCHAIN"} "$DMG"
-  codesign --verify --verbose=2 "$DMG"
+  /usr/bin/codesign --verify --verbose=2 "$DMG"
 fi
 mv "$DMG" "$ROOT/build/"
 echo "Built build/$DMG"
