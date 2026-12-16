@@ -34,6 +34,42 @@ Requires macOS 13 or later on Apple silicon or Intel.
 3. Choose **Start Read-Only Diagnostics…** to investigate an issue. To select a
    ticket instead, click a valid entry in the menu.
 
+## Updates from 0.5.0 onward
+
+Install the first version with update support manually if you run 0.4.0
+or earlier. Release builds use [Sparkle](https://sparkle-project.org/) to
+check for stable versions daily. Review the update before installing it,
+or opt into **Download and install on quit** under **Settings… → Updates**.
+You can turn off scheduled checks or use **Check for Updates…** in the menu.
+Read-only diagnostics pause new checks and postpone relaunches.
+
+In-app updates require a Developer ID build in a writable local folder.
+For managed installations, follow your organization's distribution process.
+See the [security policy](SECURITY.md) for network requests and recovery.
+
+## Check Platform SSO
+
+Choose **Platform SSO Status…** to read the current account's status.
+Use **Refresh** (⌘R) after a sign-in or network change. This separate
+window makes no changes. To pause automatic switching first, start
+read-only diagnostics.
+
+- Check device registration, login and user configuration, sign-in method,
+  token receipt and expiry times and reported Kerberos import results.
+  **Current** describes the observed SSO session. Confirm the default
+  ticket in the menu and the actual sign-in in the affected application.
+- **Keys** shows available key fields, algorithms, shared key setting and
+  change dates. Explicit public NIST P-256, P-384 and P-521 keys in canonical
+  SubjectPublicKeyInfo format can show the public bytes and SHA-256 fingerprint.
+  Many Macs report only opaque references. KerbSwitch never treats these as
+  public keys or accesses private key material.
+- This view uses the diagnostic output of `/usr/bin/app-sso platform -s`.
+  The format can change. If details are missing, check **System Settings →
+  Users & Groups** and your [Platform SSO deployment](https://support.apple.com/guide/deployment/dep7bbb05313/web).
+  No configuration reported can also mean registration is incomplete.
+  The window discards the snapshot on close. It stays out of diagnostic
+  reports and notifications.
+
 ## Investigate a hybrid Mac
 
 **Start Read-Only Diagnostics…** pauses automatic, manual, temporary and
@@ -181,12 +217,16 @@ Python wheels into `build/dmg-env` and runs without Finder automation.
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 swift test
 python3 -I scripts/test-release.py
-scripts/build-app.sh 0.4.0
+python3 -I scripts/test-sbom.py
+scripts/build-app.sh 0.5.0
+scripts/test-update.sh
 scripts/build-dmg.sh
 scripts/verify.sh
 ```
 
-Local test builds use ad hoc app signing. The scripts generate a universal
+Local test builds use ad hoc signing without hardened runtime on the host
+executable because they lack a signing team. Developer ID builds require
+hardened runtime throughout. The scripts generate a universal
 binary, the icon set, a Retina disk image and a ZIP. Verification mounts the
 image read-only, checks the Applications link and both architectures, compares
 both copies of the app and writes `build/SHA256SUMS.txt`. It never launches
@@ -210,7 +250,7 @@ The second covers the signed disk image containing that same stapled app.
 export SIGN_ID="Developer ID Application: Your Name (TEAMID)"
 export NOTARY_PROFILE=KerbSwitch
 export APPLE_TEAM_ID="YOURTEAMID"
-export EXPECTED_VERSION="0.4.0"
+export EXPECTED_VERSION="0.5.0"
 scripts/build-app.sh "$EXPECTED_VERSION"
 scripts/notarize.sh app
 scripts/build-dmg.sh
@@ -224,7 +264,7 @@ Read the [release security guide](docs/release-security.md) first. It covers
 the separate build and signing jobs, local tests and disabled rule templates.
 Signed builds require the tested commit to be the current tip of `main`.
 Pull requests, pushes to `main` and regular manual runs produce test artifacts.
-Configure these six secrets in the **release-signing** environment for
+Configure these seven secrets in the **release-signing** environment for
 distribution builds. Restrict its deployment branches and tags to `main` and
 trusted release tags (`v*`).
 
@@ -236,13 +276,16 @@ trusted release tags (`v*`).
 | `APPLE_ID` | Apple Account email |
 | `APPLE_TEAM_ID` | Developer team ID for the certificate |
 | `APPLE_APP_PASSWORD` | App-specific password for notarization |
+| `SPARKLE_PRIVATE_KEY` | Dedicated Sparkle Ed25519 signing key matching the public key in Info.plist |
 
 For a full rehearsal, run **Build KerbSwitch** on `main` with **Sign and
-notarize** enabled. Optionally enter a version such as `0.4.0` to identify
-the test build. This uploads artifacts to the workflow run only. Pushing
+notarize** enabled. Enter a version such as `0.5.0` and supply a public
+recipient certificate for an encrypted download. Without a recipient the
+workflow verifies the signed files and skips uploading them. Pushing
 a tag such as `v1.2.3` publishes a GitHub Release after Apple accepts both
 submissions, the tickets are stapled and verified, and Gatekeeper accepts
-the app and disk image. The release includes the DMG, ZIP and SHA-256 checksums.
+the app and disk image. The release includes the DMG, ZIP, signed update
+feed and checksums, CycloneDX SBOM, source revision and license notices.
 A failed check stops publication.
 
 ## License

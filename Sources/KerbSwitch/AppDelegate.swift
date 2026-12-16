@@ -22,13 +22,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastAutoSwitch: Date?
     private var returnWarning: String?
     private let notifications = AppNotifications()
+    private let updates = AppUpdates()
     private var events = SwitchEvents()
     private let diagnostics = DiagnosticModel()
     private lazy var applications = ApplicationCatalog(defaults: defaults)
     private lazy var diagnosticWindow = DiagnosticWindow(model: diagnostics,
         capture: { [weak self] in self?.checkAgain() },
         resume: { [weak self] in self?.resumeSwitching() })
-    private lazy var settings = SettingsWindow(notifications: notifications) { [weak self] in
+    private lazy var platformSSO = PlatformSSOWindow()
+    private lazy var settings = SettingsWindow(notifications: notifications, updates: updates) { [weak self] in
         self?.notifications.update(self?.credentials?.first(where: \.isDefault))
         self?.scheduleTimer()
     }
@@ -43,7 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         set { defaults.set(newValue, forKey: Self.readOnlyKey) }
     }
 
-    private var canSwitch: Bool { !diagnostics.busy && !readOnly }
+    private var canSwitch: Bool { !diagnostics.busy && !readOnly && !updates.relaunching }
 
     private var session: TicketSession {
         TicketSession(preferred: preferredRealm, automatic: autoSwitch, temporary: temporary, readOnly: readOnly)
@@ -80,6 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         menu.autoenablesItems = false
         statusItem.menu = menu
+        updates.prepare { [weak self] in self?.updateIcon() }
         updateIcon()
 
         let center = NSWorkspace.shared.notificationCenter
@@ -135,11 +138,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Keep a single operation in flight, including file pickers and launch verification.
     /// Only environmental observations can queue. Never replay a stale user action.
     private func request(_ action: TicketSession.Request, source: ObservationSource) {
+        guard !updates.relaunching else { return }
         if diagnostics.busy {
             if action == .maintain || action == .observe, !pending.contains(source) { pending.append(source) }
             return
         }
         diagnostics.busy = true
+        updates.setActivity(readOnly: readOnly, busy: true)
         Task {
             defer { finish() }
             let result = await perform(action, source: source)
@@ -153,6 +158,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         diagnostics.busy = false
         if pending.isEmpty {
             scheduleTimer()
+            updates.setActivity(readOnly: readOnly, busy: false)
         } else {
             let source = pending.removeFirst()
             let mayMaintain: Set<ObservationSource> = [.poll, .wake, .unlock, .network, .vpn]
@@ -229,8 +235,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let button = statusItem.button {
             button.image = icon.image
             let status = "KerbSwitch" + (readOnly ? " · Read-only" : "") + "\n" + tooltip
-            button.setAccessibilityLabel(status)
-            button.toolTip = status
+            button.imagePosition = updates.hasReminder ? .imageLeading : .imageOnly
+            button.title = updates.hasReminder ? " ↑" : ""
+            let label = updates.hasReminder ? status + "\nUpdate available" : status
+            button.setAccessibilityLabel(label)
+            button.toolTip = label
         }
     }
 
@@ -251,6 +260,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             resume.isEnabled = !diagnostics.busy
             menu.addItem(resume)
         }
+        let sso = action("Platform SSO Status…", #selector(showPlatformSSO))
+        sso.isEnabled = !updates.relaunching
+        sso.toolTip = "Read the local macOS status without changing tickets or interrupting diagnostics."
+        menu.addItem(sso)
         let check = action("Check Again", #selector(checkAgain), key: "r")
         check.isEnabled = !diagnostics.busy
         menu.addItem(check)
@@ -339,6 +352,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(applications.menu(enabled: canSwitch) { [weak self] target in self?.openClient(target) })
         menu.addItem(action("Open Ticket Viewer", #selector(openTicketViewer)))
+        let update = action(updates.checkTitle, #selector(checkForUpdates))
+        update.isEnabled = updates.canCheck
+        update.toolTip = updates.unavailable ?? (readOnly ? "Updates pause during read-only diagnostics." : nil)
+        menu.addItem(update)
         menu.addItem(action("About KerbSwitch", #selector(about)))
         menu.addItem(action("Quit", #selector(quit), key: "q"))
     }
@@ -444,9 +461,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func checkAgain() { request(.observe, source: .check) }
     @objc private func showSettings() { settings.show() }
+    @objc private func checkForUpdates() { updates.check() }
+
+    @objc private func showPlatformSSO() {
+        guard !updates.relaunching else { return }
+        platformSSO.show()
+    }
 
     @objc private func showDiagnostics() {
-        guard !diagnostics.busy || readOnly else { return }
+        guard !updates.relaunching, !diagnostics.busy || readOnly else { return }
         if !readOnly { readOnly = true }
         updateIcon()
         diagnosticWindow.show()
@@ -500,6 +523,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func openClient(_ target: ClientTarget) {
         guard canSwitch else { return }
         diagnostics.busy = true
+        updates.setActivity(readOnly: readOnly, busy: true)
         Task {
             defer { finish() }
             do {

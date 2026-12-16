@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == macOS ]] || exit 1
 case "${1:-}" in
-  app) target=build/KerbSwitch.app; options=(--options runtime) ;;
+  app) target=build/KerbSwitch.app ;;
   dmg) target=build/KerbSwitch.dmg; options=(--identifier io.github.kerbswitch.dmg) ;;
   *) echo "Usage: $0 app|dmg" >&2; exit 2 ;;
 esac
@@ -58,4 +58,8 @@ if [[ ! "$fingerprint" =~ ^[[:xdigit:]]{40}$ ]] ||
 fi
 unset identities identity
 umask 022
-/usr/bin/codesign --force --timestamp "${options[@]}" --sign "$fingerprint" --keychain "$kc" "$target"
+if [[ "$1" == app ]]; then
+  scripts/sign-app.sh "$target" "$fingerprint" "$kc"
+else
+  /usr/bin/codesign --force --timestamp "${options[@]}" --sign "$fingerprint" --keychain "$kc" "$target"
+fi

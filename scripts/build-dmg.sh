@@ -20,7 +20,8 @@ esac
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 DMG="KerbSwitch.dmg"
-rm -f "build/$DMG" build/SHA256SUMS.txt
+rm -f "build/$DMG" build/SHA256SUMS.txt{,.sig} build/KerbSwitch.cdx.json \
+  build/SOURCE_COMMIT.txt build/THIRD_PARTY_LICENSES.txt build/appcast.xml
 
 cp -X build/Installer.png build/Installer@2x.png "$STAGE/"
 ditto -x -k build/KerbSwitch.zip "$STAGE"
