@@ -16,6 +16,13 @@ dependencies, creating the DMG and submitting to Apple run outside those
 steps. Use the **KerbSwitch** artifact for distribution. The one-day
 **unsigned-input** artifact is an intermediate ZIP for the signing job.
 
+## Release notes
+
+Put reviewed notes in `docs/releases/vX.Y.Z.md` before merging the release
+commit. With no matching file, the workflow uses GitHub's changelog and
+omits the first-contribution section. Review the rendered release and
+compare the SHA-256 digests of the published files.
+
 ## Local checks
 
 Run these checks at the repository root. The tests use fake Git and GitHub

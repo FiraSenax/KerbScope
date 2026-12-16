@@ -85,6 +85,33 @@ esac
             self.assertFalse(allowed(TAG=f"commit {other}"))
             self.assertFalse(allowed(TAG=f"tag {other}", RESOLVED=f"commit {other}"))
 
+    def test_release_notes(self):
+        script = ROOT / "scripts/release-notes.sh"
+        notes = subprocess.check_output([script, "v0.4.0"], text=True)
+        self.assertIn("KerbSwitch.dmg", notes)
+        self.assertIn("Intel", notes)
+        self.assertNotIn("New Contributors", notes)
+        with tempfile.TemporaryDirectory() as temp:
+            gh = Path(temp, "gh")
+            gh.write_text("""#!/bin/bash
+cat <<'EOF'
+## What's Changed
+* Change by @owner
+
+## New Contributors
+* @owner made their first contribution
+
+**Full Changelog** link
+EOF
+""")
+            gh.chmod(0o700)
+            env = dict(PATH=temp + ":/usr/bin:/bin", GH_REPO="test/repo")
+            result = subprocess.check_output([script, "v12345.0.0"], env=env, text=True)
+            self.assertIn("Change by @owner", result)
+            self.assertNotIn("New Contributors", result)
+            self.assertNotIn("first contribution", result)
+            self.assertIn("Full Changelog", result)
+
     def test_zip_inventory(self):
         files = VERIFY["FILES"]
         app = VERIFY["APP"] + "/"

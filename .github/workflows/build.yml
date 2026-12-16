@@ -192,5 +192,7 @@ jobs:
         run: |
           (cd dist && sha256sum --strict --check SHA256SUMS.txt)
           scripts/check-release-ref.sh
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+          notes="$RUNNER_TEMP/notes.md"
+          scripts/release-notes.sh "$GITHUB_REF_NAME" > "$notes"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --notes-file "$notes" \
             --title "KerbSwitch ${GITHUB_REF_NAME#v}" dist/KerbSwitch.dmg dist/KerbSwitch.zip dist/SHA256SUMS.txt
