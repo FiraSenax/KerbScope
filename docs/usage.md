@@ -316,7 +316,7 @@ and command output. Event alerts require KerbScope to be running. The launch ale
 
 ## Updates
 
-KerbScope checks for stable versions daily. Review the update before installing it,
+KerbScope checks your selected channel daily. Review the update before installing it,
 or opt into **Download and install on quit** under **Settings… → Updates**.
 You can turn off scheduled checks or use **Check for Updates…** in the menu.
 Read-only diagnostics pause new checks and postpone relaunches.
@@ -328,7 +328,13 @@ Starting with 0.7.0-rc.1, **Settings… → Updates → Update channel** offers
 includes prereleases as well as newer stable releases. Your installation
 preference applies to both. Choose **Check for Updates…** to check immediately.
 
-On 0.6.0, download the first candidate manually from
+Starting with 0.7.0-rc.3, a manual update check waits for any ticket
+refresh to finish. If GitHub's release list is temporarily unavailable,
+KerbScope tries up to two more times. If the check still fails, retry
+from the error message. For a failed background check, open
+**Settings… → Updates** to see the status and choose **Check for Updates…**.
+
+On 0.6.0, or if RC 1 or RC 2 misses an update, download the latest candidate from
 [Releases](https://github.com/FiraSenax/KerbScope/releases) and install the DMG.
 **About KerbScope** shows the full version, including the RC number.
 Leave the channel on **Stable** to wait for the final release, or choose

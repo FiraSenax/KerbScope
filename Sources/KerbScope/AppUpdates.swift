@@ -15,7 +15,7 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     private var revocations: UpdateRevocations?
     private var scheduledRefresh: Task<Void, Never>?
     private var refresh: Task<Void, Never>?
-    private var preflight = UpdatePreflight()
+    @Published private var preflight = UpdatePreflight()
     private static let candidatePreference = "includeReleaseCandidates"
     @Published private var candidates = UserDefaults.standard.bool(forKey: AppUpdates.candidatePreference)
     @Published private var checkingKey = false
@@ -29,9 +29,12 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     @Published private var busy = true
 
     private var idle: Bool { unavailable == nil && !paused && !busy && !relaunching }
-    var canCheck: Bool { idle && started && !checkingKey && updater?.canCheckForUpdates == true }
+    private var readyToCheck: Bool { idle && started && !checkingKey && updater?.canCheckForUpdates == true }
+    var canCheck: Bool { readyToCheck && !preflight.manualPending }
+    var discoveryFailed: Bool { includeCandidates && preflight.failed }
     var canChangeChannel: Bool {
-        !checkingKey && !relaunching && !hasReminder && postponed == nil && updater?.sessionInProgress == false
+        !checkingKey && !preflight.manualPending && !relaunching && !hasReminder &&
+            postponed == nil && updater?.sessionInProgress == false
     }
     var includeCandidates: Bool {
         get { candidates }
@@ -43,7 +46,8 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
         }
     }
     var checkTitle: String {
-        if checkingKey { return "Checking Update Key…" }
+        if checkingKey { return includeCandidates ? "Checking Release Candidates…" : "Checking Update Key…" }
+        if preflight.manualPending { return "Waiting to Check…" }
         return hasReminder ? "Review Update…" : "Check for Updates…"
     }
     var lastCheck: Date? { updater?.lastUpdateCheckDate }
@@ -52,9 +56,11 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
         set {
             updater?.automaticallyChecksForUpdates = newValue
             if !newValue {
-                preflight = UpdatePreflight()
                 scheduledRefresh?.cancel()
-                refresh?.cancel()
+                if !preflight.manualPending {
+                    preflight = UpdatePreflight()
+                    refresh?.cancel()
+                }
             }
         }
     }
@@ -120,7 +126,12 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
             updater.publisher(for: \.automaticallyChecksForUpdates),
             updater.publisher(for: \.automaticallyDownloadsUpdates),
             updater.publisher(for: \.allowsAutomaticUpdates)
-        ).sink { [weak self] _ in self?.objectWillChange.send() }
+        ).sink { [weak self] _ in
+            self?.objectWillChange.send()
+            // Sparkle can briefly become busy while rescheduling after didFinish.
+            // Let both readiness properties settle before resuming a queued check.
+            Task { @MainActor [weak self] in self?.resumeCheckIfReady() }
+        }
     }
 
     private static func isDistributionBuild() -> Bool {
@@ -176,7 +187,7 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
         if self.busy != busy { self.busy = busy }
         guard idle, controller != nil else { return }
         if !started && !checkingKey {
-            if checksAutomatically, let updater,
+            if preflight.discovery() == nil, checksAutomatically, let updater,
                (lastCheck?.timeIntervalSinceNow ?? -.infinity) <= 30 - updater.updateCheckInterval {
                 refreshKey()
             } else {
@@ -185,6 +196,8 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
         } else if let install = postponed, keyAllowed() {
             postponed = nil
             install()
+        } else {
+            resumeCheckIfReady()
         }
     }
 
@@ -200,28 +213,36 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     }
 
     private func refreshKey(manual: Bool = false) {
-        guard idle, !checkingKey, manual || checksAutomatically, keyAllowed(manual: manual) else { return }
+        guard idle, !checkingKey, !preflight.manualPending,
+              manual || checksAutomatically, keyAllowed(manual: manual) else { return }
+        if manual { scheduledRefresh?.cancel() }
         checkingKey = true
-        preflight.begin()
+        preflight.begin(manual: manual)
         let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
         let discover = includeCandidates
+        let review = manual && hasReminder && updater?.sessionInProgress == true
         refresh = Task { [weak self] in
-            async let feed = UpdateRevocationFeed.candidateFeed(current: current, enabled: discover)
-            let data = await UpdateRevocationFeed.fetch()
-            let selectedFeed = await feed
+            async let revocationList = UpdateRevocationFeed.fetch()
+            let result: UpdatePreflight.Discovery
+            if review {
+                // Sparkle already holds the offer. Still check the revocation list.
+                result = .reviewExistingOffer
+            } else {
+                do {
+                    result = .ready(try await UpdateRevocationFeed.candidateFeed(current: current, enabled: discover))
+                } catch {
+                    result = .failed
+                }
+            }
+            let data = await revocationList
             guard let self else { return }
             checkingKey = false
-            defer { resumeCandidateCheckIfReady() }
-            guard keyAllowed(data, manual: manual && !Task.isCancelled), idle else { return }
-            if !Task.isCancelled {
-                preflight.complete(feed: selectedFeed)
-            }
-            if !started {
-                startIfNeeded()
-            } else if manual, !Task.isCancelled, canCheck {
-                NSApp.activate(ignoringOtherApps: true)
-                controller?.checkForUpdates(nil)
-            }
+            guard keyAllowed(data, manual: manual && !Task.isCancelled) else { return }
+            if !Task.isCancelled { preflight.complete(result) }
+            // A ticket operation may have started during discovery. Its completion
+            // calls setActivity again and resumes the pending check exactly once.
+            if !started { startIfNeeded() }
+            else { resumeCheckIfReady() }
         }
     }
 
@@ -244,27 +265,57 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     }
 
     func feedURLString(for updater: SPUUpdater) -> String? {
-        // Returning nil keeps the stable feed from Info.plist, including on discovery failure.
-        includeCandidates ? preflight.candidateFeed()?.absoluteString : nil
+        // mayPerform blocks failed or missing discovery before Sparkle requests a feed.
+        guard includeCandidates, case let .ready(feed) = preflight.discovery() else { return nil }
+        return feed?.absoluteString
     }
 
-    private func resumeCandidateCheckIfReady() {
-        guard let updater,
-              preflight.takeRetry(refreshing: checkingKey, sessionActive: updater.sessionInProgress),
-              includeCandidates, checksAutomatically, canCheck, keyAllowed() else { return }
-        updater.checkForUpdatesInBackground()
+    private func resumeCheckIfReady() {
+        guard preflight.pending, let updater, keyAllowed() else { return }
+        let ready = readyToCheck
+        guard let action = preflight.takeAction(canCheck: ready, sessionActive: updater.sessionInProgress,
+                                                hasReminder: hasReminder) else { return }
+        switch action {
+        case .checkInBackground:
+            if includeCandidates && checksAutomatically { updater.checkForUpdatesInBackground() }
+        case .checkManually:
+            NSApp.activate(ignoringOtherApps: true)
+            controller?.checkForUpdates(nil)
+        case .refreshManual:
+            refreshKey(manual: true)
+        case .showFailure:
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.messageText = "Couldn’t check for release candidates"
+            alert.informativeText = "KerbScope couldn’t verify the release list on GitHub. Check your connection or try again later."
+            alert.addButton(withTitle: "Try Again")
+            alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+            if alert.runModal() == .alertFirstButtonReturn { check() }
+        }
     }
 
     func updater(_ updater: SPUUpdater, mayPerform updateCheck: SPUUpdateCheck) throws {
+        // Sparkle probes the installer asynchronously after a manual request.
+        if updateCheck == .updates, busy, !paused, !relaunching, unavailable == nil {
+            preflight.deferManualCheck()
+            throw CocoaError(.userCancelled)
+        }
         guard idle, keyAllowed() else { throw CocoaError(.userCancelled) }
         if updateCheck == .updatesInBackground {
             guard checksAutomatically else { throw CocoaError(.userCancelled) }
+            if !includeCandidates && preflight.discovery() == nil { refreshKey() }
+        }
+        guard includeCandidates else { return }
+        switch preflight.discovery() {
+        case .ready: return
+        case .failed: throw CocoaError(.userCancelled)
+        case .reviewExistingOffer, nil:
             // A sleeping Mac may have missed the scheduled preflight.
-            if includeCandidates && preflight.deferIfNeeded() {
+            if updateCheck == .updatesInBackground {
+                preflight.deferBackgroundCheck()
                 refreshKey()
-                throw CocoaError(.userCancelled)
             }
-            if !preflight.isFresh() { refreshKey() }
+            throw CocoaError(.userCancelled)
         }
     }
 
@@ -314,7 +365,7 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
 
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
         objectWillChange.send() // lastUpdateCheckDate
-        resumeCandidateCheckIfReady()
+        resumeCheckIfReady()
     }
 }
 

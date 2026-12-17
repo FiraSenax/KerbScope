@@ -12,34 +12,89 @@ import Testing
         let feed = try #require(URL(string: "https://example.com/appcast.xml"))
         for networkFirst in [true, false] {
             var state = UpdatePreflight()
-            let deferred = state.deferIfNeeded()
-            #expect(deferred)
+            state.deferBackgroundCheck()
             state.begin()
-            if networkFirst { state.complete(feed: feed) }
-            let early = state.takeRetry(refreshing: !networkFirst, sessionActive: networkFirst)
-            #expect(!early)
-            if !networkFirst { state.complete(feed: feed) }
-            let ready = state.takeRetry(refreshing: false, sessionActive: false)
-            let again = state.takeRetry(refreshing: false, sessionActive: false)
-            #expect(ready && !again)
-            #expect(state.candidateFeed() == feed)
+            if networkFirst { state.complete(.ready(feed)) }
+            let early = state.takeAction(canCheck: true, sessionActive: networkFirst)
+            #expect(early == nil)
+            if !networkFirst { state.complete(.ready(feed)) }
+            let ready = state.takeAction(canCheck: true, sessionActive: false)
+            let again = state.takeAction(canCheck: true, sessionActive: false)
+            #expect(ready == .checkInBackground && again == nil)
+            #expect(state.discovery() == .ready(feed))
         }
     }
 
-    @Test func discoveryFailureFallsBackWithoutRetryLoop() {
+    @Test func failedDiscoveryNeverStartsStableAndPersistsUntilNextAttempt() {
         var state = UpdatePreflight()
         let now = Date()
-        state.complete(feed: URL(string: "https://example.com/appcast.xml"), now: now)
+        state.complete(.ready(URL(string: expected)), now: now)
         let wake = now.addingTimeInterval(121)
-        #expect(state.candidateFeed(at: wake) == nil)
-        let deferred = state.deferIfNeeded(at: wake)
-        #expect(deferred)
+        #expect(state.discovery(at: wake) == nil)
+        state.deferBackgroundCheck()
         state.begin()
-        state.complete(feed: nil, now: wake)
-        let retry = state.takeRetry(refreshing: false, sessionActive: false, now: wake)
-        let deferredAgain = state.deferIfNeeded(at: wake)
-        #expect(retry && !deferredAgain)
-        #expect(state.candidateFeed(at: wake) == nil)
+        state.complete(.failed, now: wake)
+        let retry = state.takeAction(canCheck: true, sessionActive: false, now: wake)
+        #expect(retry == nil)
+        #expect(state.discovery(at: wake) == .failed)
+        #expect(state.discovery(at: wake.addingTimeInterval(121)) == nil && state.failed)
+        state.begin()
+        state.complete(.ready(nil), now: wake)
+        let again = state.takeAction(canCheck: true, sessionActive: false, now: wake)
+        #expect(again == nil && !state.failed)
+        #expect(state.discovery(at: wake) == .ready(nil))
+    }
+
+    @Test func manualCheckResumesOnceAfterTicketWorkAndSupersedesBackground() {
+        for result in [UpdatePreflight.Discovery.failed, .ready(nil), .ready(URL(string: expected))] {
+            var state = UpdatePreflight()
+            state.deferBackgroundCheck()
+            state.begin(manual: true)
+            state.deferBackgroundCheck()
+            state.complete(result)
+            let busy = state.takeAction(canCheck: false, sessionActive: false)
+            #expect(busy == nil && state.manualPending)
+            let ready = state.takeAction(canCheck: true, sessionActive: false)
+            #expect(ready == (result == .failed ? .showFailure : .checkManually))
+            let again = state.takeAction(canCheck: true, sessionActive: false)
+            #expect(!state.manualPending && again == nil)
+        }
+    }
+
+    @Test func delayedManualCheckNeedsFreshDiscovery() {
+        var state = UpdatePreflight()
+        let now = Date()
+        state.begin(manual: true)
+        state.complete(.ready(URL(string: expected)), now: now)
+        let resumed = state.takeAction(canCheck: true, sessionActive: false, now: now.addingTimeInterval(121))
+        #expect(resumed == .refreshManual)
+        #expect(!state.manualPending)
+    }
+
+    @Test func reviewOnlyReusesAnActiveReminder() {
+        for active in [true, false] {
+            for reminder in [true, false] {
+                var state = UpdatePreflight()
+                state.begin(manual: true)
+                state.complete(.reviewExistingOffer)
+                let action = state.takeAction(canCheck: true, sessionActive: active, hasReminder: reminder)
+                #expect(action == (active && reminder ? .checkManually : .refreshManual))
+                #expect(!state.pending)
+            }
+        }
+    }
+
+    @Test func ticketWorkStartingDuringInstallerProbeDefersManualRequest() {
+        var state = UpdatePreflight()
+        state.begin(manual: true)
+        state.complete(.ready(URL(string: expected)))
+        let first = state.takeAction(canCheck: true, sessionActive: false)
+        #expect(first == .checkManually && !state.pending)
+        state.deferManualCheck()
+        let waiting = state.takeAction(canCheck: false, sessionActive: true)
+        #expect(waiting == nil && state.pending)
+        let resumed = state.takeAction(canCheck: true, sessionActive: false)
+        #expect(resumed == .checkManually && !state.pending)
     }
 
     @Test func onlyNewerStableVersionsWithBoundedSizes() {
@@ -124,7 +179,7 @@ import Testing
         #expect(!accepts(enabled: false, channel: "stable"))
     }
 
-    @Test func discoverySelectsNewestEligibleTagAndBuildsItsOwnURL() {
+    @Test func discoverySelectsNewestEligibleTagAndBuildsItsOwnURL() throws {
         let releases = Data("""
         [
           {"tag_name":"v0.7.0-rc.2","draft":false,"prerelease":true},
@@ -135,31 +190,41 @@ import Testing
           {"tag_name":"v0.8.0-rc.1","draft":true,"prerelease":true}
         ]
         """.utf8)
-        let feed = UpdatePolicy.candidateFeed(from: releases, current: "0.7.0fc9")
+        let feed = try UpdatePolicy.candidateFeed(from: releases, current: "0.7.0fc9")
         #expect(feed?.absoluteString == "https://github.com/FiraSenax/KerbScope/releases/download/v0.7.0-rc.10/appcast.xml")
-        #expect(UpdatePolicy.candidateFeed(from: releases, current: "0.6.0") == feed)
-        for current in ["0.7.0fc10", "0.7.0", "1.0.0", "broken"] {
-            #expect(UpdatePolicy.candidateFeed(from: releases, current: current) == nil)
+        #expect(try UpdatePolicy.candidateFeed(from: releases, current: "0.6.0") == feed)
+        for current in ["0.7.0fc10", "0.7.0", "1.0.0"] {
+            #expect(try UpdatePolicy.candidateFeed(from: releases, current: current) == nil)
         }
     }
 
-    @Test func discoveryFallsBackToStableOnFinalOrMalformedList() {
+    @Test func discoveryDistinguishesFinalFromMalformedList() throws {
         let rc = #"{"tag_name":"v0.7.0-rc.1","draft":false,"prerelease":true}"#
         let final = #"{"tag_name":"v0.7.0","draft":false,"prerelease":false}"#
-        for invalid in ["[]", "{}", "bad", "[\(rc),\(final)]", "[\(final),\(rc)]", "[\(rc),{}]",
+        for valid in ["[\(rc),\(final)]", "[\(final),\(rc)]"] {
+            #expect(try UpdatePolicy.candidateFeed(from: Data(valid.utf8), current: "0.6.0") == nil)
+        }
+        #expect(throws: URLError.self) {
+            try UpdatePolicy.candidateFeed(from: Data("[\(rc)]".utf8), current: "broken")
+        }
+        for invalid in ["[]", "{}", "bad", "[\(rc),{}]",
                         #"[{"tag_name":"v0.7.0-rc.1","draft":false,"prerelease":false}]"#,
                         #"[{"tag_name":"v0.7.0-rc.1","draft":0,"prerelease":true}]"#,
                         #"[{"tag_name":"v0.7.0-rc.1","prerelease":true}]"#] {
-            #expect(UpdatePolicy.candidateFeed(from: Data(invalid.utf8), current: "0.6.0") == nil)
+            #expect(throws: URLError.self) {
+                try UpdatePolicy.candidateFeed(from: Data(invalid.utf8), current: "0.6.0")
+            }
         }
         for tag in ["v0.7.0", "0.7.0-rc.1", "v0.7.0fc1", "v0.7.0-rc.01", "v0.7.0-rc.256",
                     "v0.7.0-rc.1/other", "v0.7.0-rc.1?x", "v0.7.0-rc.1%2F"] {
             let invalid = "[\(rc)]".replacingOccurrences(of: "v0.7.0-rc.1", with: tag)
-            #expect(UpdatePolicy.candidateFeed(from: Data(invalid.utf8), current: "0.6.0") == nil)
+            #expect(throws: URLError.self) {
+                try UpdatePolicy.candidateFeed(from: Data(invalid.utf8), current: "0.6.0")
+            }
         }
         var oversized = Data("[\(rc)]".utf8)
         oversized.append(Data(repeating: 32, count: UpdatePolicy.releaseListByteLimit - oversized.count))
-        #expect(UpdatePolicy.candidateFeed(from: oversized, current: "0.6.0") == nil)
+        #expect(throws: URLError.self) { try UpdatePolicy.candidateFeed(from: oversized, current: "0.6.0") }
     }
 
     private func list(_ hashes: [String] = []) throws -> Data {

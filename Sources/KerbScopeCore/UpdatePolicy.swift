@@ -1,44 +1,68 @@
 import CryptoKit
 import Foundation
 
-/// Sparkle asks for the feed synchronously. A scheduled check after sleep can
-/// arrive before the release list does, so wait for both operations to finish.
+/// Sparkle asks for the feed synchronously. Only a successful lookup with no
+/// newer candidate can select the default feed on the candidate channel.
 public struct UpdatePreflight {
+    public enum Discovery: Equatable {
+        case ready(URL?), failed, reviewExistingOffer
+    }
+    public enum Action: Equatable {
+        case checkManually, refreshManual, showFailure, checkInBackground
+    }
+
     private var refreshedAt: Date?
-    private var feed: URL?
-    private var pending = false
+    private var result: Discovery?
+    private var backgroundPending = false
+    public private(set) var manualPending = false
+    public var pending: Bool { manualPending || backgroundPending }
+    public var failed: Bool { result == .failed }
 
     public init() {}
 
-    public mutating func begin() {
+    public mutating func begin(manual: Bool = false) {
         refreshedAt = nil
-        feed = nil
+        result = nil
+        if manual { deferManualCheck() }
     }
 
-    public mutating func complete(feed: URL?, now: Date = Date()) {
-        self.feed = feed
+    public mutating func deferManualCheck() {
+        manualPending = true
+        backgroundPending = false
+    }
+
+    public mutating func complete(_ discovery: Discovery, now: Date = Date()) {
+        result = discovery
         refreshedAt = now
     }
 
-    public func isFresh(at now: Date = Date()) -> Bool {
-        guard let refreshedAt else { return false }
-        return abs(refreshedAt.timeIntervalSince(now)) <= 120
+    public func discovery(at now: Date = Date()) -> Discovery? {
+        guard let refreshedAt, abs(refreshedAt.timeIntervalSince(now)) <= 120 else { return nil }
+        return result
     }
 
-    public func candidateFeed(at now: Date = Date()) -> URL? {
-        isFresh(at: now) ? feed : nil
+    public mutating func deferBackgroundCheck() {
+        if !manualPending { backgroundPending = true }
     }
 
-    public mutating func deferIfNeeded(at now: Date = Date()) -> Bool {
-        guard !isFresh(at: now) else { return false }
-        pending = true
-        return true
-    }
-
-    public mutating func takeRetry(refreshing: Bool, sessionActive: Bool, now: Date = Date()) -> Bool {
-        guard pending, !refreshing, !sessionActive else { return false }
-        pending = false
-        return isFresh(at: now)
+    /// Either ticket work or a Sparkle session can finish before the lookup.
+    /// Consume each request once, and never retry a failed lookup in a loop.
+    public mutating func takeAction(canCheck: Bool, sessionActive: Bool, hasReminder: Bool = false,
+                                    now: Date = Date()) -> Action? {
+        guard canCheck, result != nil else { return nil }
+        if manualPending {
+            manualPending = false
+            if hasReminder && sessionActive { return .checkManually }
+            switch discovery(at: now) {
+            case .ready: return .checkManually
+            case .failed: return .showFailure
+            case .reviewExistingOffer, nil: return .refreshManual
+            }
+        }
+        guard backgroundPending, !sessionActive else { return nil }
+        backgroundPending = false
+        guard case .ready = discovery(at: now) else { return nil }
+        return .checkInBackground
     }
 }
 
@@ -67,19 +91,20 @@ public enum UpdatePolicy {
         Version(build)?.release
     }
 
-    /// Discovery only. Construct the URL locally and fall back to the stable feed
-    /// when a final release supersedes the candidates or discovery fails.
-    public static func candidateFeed(from data: Data, current: String) -> URL? {
+    /// A valid list with no newer candidate selects Stable. An unusable list
+    /// cannot tell us whether the installed version is current.
+    public static func candidateFeed(from data: Data, current: String) throws -> URL? {
         guard data.count < releaseListByteLimit, let installed = Version(current),
               let releases = try? JSONDecoder().decode([Release].self, from: data),
-              releases.count <= 100 else { return nil }
-        var newest = installed
+              releases.count <= 100 else { throw URLError(.cannotParseResponse) }
+        var newest: Version?
         for release in releases where !release.draft {
             guard release.tag.utf8.count <= 65, release.tag.hasPrefix("v"),
-                  let version = Version(String(release.tag.dropFirst()), separator: "-rc.") else { continue }
-            guard release.prerelease == (version.candidate != nil) else { return nil }
-            if newest < version { newest = version }
+                  let version = Version(String(release.tag.dropFirst()), separator: "-rc."),
+                  release.prerelease == (version.candidate != nil) else { throw URLError(.cannotParseResponse) }
+            if newest.map({ $0 < version }) ?? true { newest = version }
         }
+        guard let newest else { throw URLError(.cannotParseResponse) }
         guard newest > installed, newest.candidate != nil else { return nil }
         return URL(string: "\(download)\(newest.release)/appcast.xml")
     }
