@@ -64,7 +64,7 @@ public struct Credential: Equatable, Sendable {
 /// These messages are also used by the CLI and the menu bar. Keep all process
 /// output, principals, realms and cache identifiers out of the error itself.
 public enum KerberosError: Error, LocalizedError, Equatable, Sendable {
-    case readFailed, switchFailed, timedOut, outputTooLarge, invalidSnapshot, managed
+    case readFailed, switchFailed, renewalFailed, timedOut, outputTooLarge, invalidSnapshot, managed
     case invalidRealm, noTickets, preferredMissing, preferredExpired, ambiguousRealm, notConfirmed
 
     public var errorDescription: String? {
@@ -72,6 +72,7 @@ public enum KerberosError: Error, LocalizedError, Equatable, Sendable {
         case .readFailed: return "Could not read the Kerberos ticket list."
         case .managed: return "Managed settings prevent this change. Check Settings → Management."
         case .switchFailed: return "Could not switch the default ticket."
+        case .renewalFailed: return "macOS could not renew the Kerberos ticket."
         case .timedOut: return "Kerberos did not respond in time. Check the current default."
         case .outputTooLarge: return "Kerberos returned too much data to verify the result."
         case .invalidSnapshot: return "The ticket list is incomplete or inconsistent. Check Ticket Viewer."
@@ -117,6 +118,12 @@ public enum KlistParser {
         return f
     }()
 
+    static func date(_ timestamp: String) -> Date? {
+        guard timestamp.utf8.count == 14, let value = dateFormatter.date(from: timestamp),
+              dateFormatter.string(from: value) == timestamp else { return nil }
+        return value
+    }
+
     public static func parse(_ text: String) throws -> [Credential] {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return [] }
@@ -128,9 +135,8 @@ public enum KlistParser {
             guard let name = d["Name"] as? String, let cache = d["Cache name"] as? String,
                   let active = d["Default Cache"] as? String, active == "yes" || active == "no",
                   let expired = d["Expired"] as? String, expired == "yes" || expired == "no",
-                  let timestamp = d["Expires"] as? String, timestamp.utf8.count == 14,
-                  let exp = dateFormatter.date(from: timestamp),
-                  dateFormatter.string(from: exp) == timestamp else { throw KerberosError.invalidSnapshot }
+                  let timestamp = d["Expires"] as? String, let exp = date(timestamp)
+            else { throw KerberosError.invalidSnapshot }
             return Credential(
                 rawPrincipal: name,
                 cacheName: cache,

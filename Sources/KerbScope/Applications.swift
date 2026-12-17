@@ -32,20 +32,37 @@ final class ApplicationCatalog: NSObject {
         return builtIns + custom.map { ClientTarget(profile: nil, saved: $0) }
     }
 
-    func menu(enabled: Bool = true, onLaunch: @escaping @MainActor (ClientTarget) -> Void) -> NSMenuItem {
+    func menu(enabled: Bool = true, renewalBlockedReason: String?,
+              onLaunch: @escaping @MainActor (ClientTarget, Bool) -> Void) -> NSMenuItem {
         let root = NSMenuItem(title: "Applications", action: nil, keyEquivalent: "")
         let menu = NSMenu()
         menu.autoenablesItems = false
         let choose = NSMenu()
         let forget = NSMenu()
         let available = enabled && !choosing
-        let heading = NSMenuItem(title: "Check preferred ticket and open", action: nil, keyEquivalent: "")
+        let heading = NSMenuItem(title: "Open with preferred ticket", action: nil, keyEquivalent: "")
         heading.isEnabled = false
         menu.addItem(heading)
 
         for target in targets {
-            let item = action(target.profile == nil ? "Custom · " + target.name : target.name) { onLaunch(target) }
-            item.toolTip = "Check your preferred ticket and make it the default before opening this application."
+            let title = target.profile == nil ? "Custom · " + target.name : target.name
+            let commands = NSMenu(title: title)
+            commands.autoenablesItems = false
+            let check = action("Check Ticket & Open") { onLaunch(target, false) }
+            check.image = NSImage(systemSymbolName: "checkmark.circle", accessibilityDescription: nil)
+            check.toolTip = "Check your preferred ticket and make it the default before opening this application."
+            check.isEnabled = available
+            commands.addItem(check)
+
+            let renew = action("Renew Ticket & Open…") { onLaunch(target, true) }
+            renew.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)
+            renew.toolTip = renewalBlockedReason
+                ?? "Confirm ticket renewal. KerbScope opens the app only after verifying a later expiry."
+            renew.isEnabled = available && renewalBlockedReason == nil
+            commands.addItem(renew)
+
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            item.submenu = commands
             item.isEnabled = available
             menu.addItem(item)
             if let profile = target.profile {

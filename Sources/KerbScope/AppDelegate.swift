@@ -363,9 +363,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             item.toolTip = !canSwitch ? "Switching paused." : !managed.permitsSelection(in: c.realm)
                 ? "Your organization manages the preferred realm." : item.isEnabled ? "Click to make this the default credential."
-                                         : "Renew this ticket before selecting it."
+                                         : "Sign in again before selecting this ticket."
             menu.addItem(item)
         }
+
+        let renew = action("Renew Default Ticket…", #selector(renewDefaultTicket(_:)))
+        renew.isEnabled = false
+        if let active = creds.first(where: \.isDefault) {
+            renew.representedObject = active
+            if managed.readOnly || !managed.allowsNetwork || !managed.permitsSelection(in: active.realm) {
+                renew.toolTip = "Managed settings prevent renewal."
+            } else if readOnly {
+                renew.toolTip = "Renewal is paused during read-only diagnostics."
+            } else if temporary != nil {
+                renew.toolTip = "End the temporary selection before renewing."
+            } else if !TicketRenewal.eligible(active, at: now) {
+                renew.toolTip = "Requires a valid default ticket in a supported macOS cache. Check Ticket Viewer."
+            } else {
+                renew.isEnabled = canSwitch
+                renew.toolTip = "Check whether the default ticket is renewable and request a longer lifetime."
+            }
+        } else {
+            renew.toolTip = "Select a valid default ticket first."
+        }
+        menu.addItem(renew)
 
         menu.addItem(.separator())
 
@@ -424,7 +445,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(login)
 
         menu.addItem(.separator())
-        menu.addItem(applications.menu(enabled: canSwitch) { [weak self] target in self?.openClient(target) })
+        menu.addItem(applications.menu(enabled: canSwitch, renewalBlockedReason: launchRenewalBlock) {
+            [weak self] target, renew in self?.openClient(target, renew: renew)
+        })
         menu.addItem(action("Open Ticket Viewer", #selector(openTicketViewer)))
         let update = action(updates.checkTitle, #selector(checkForUpdates))
         update.isEnabled = updates.canCheck
@@ -469,13 +492,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .noTickets: message = "No tickets. Sign in or renew a ticket in Ticket Viewer."
         case .idle:
             if !creds.contains(where: { $0.isValid(at: now) }) {
-                message = "All tickets expired. Renew a ticket in Ticket Viewer."
+                message = "All tickets expired. Sign in again in Ticket Viewer."
             } else {
                 message = preferredRealm == nil ? "Choose a preferred realm to enable automatic switching."
                                                 : "Automatic switching is off."
             }
         case .preferredMissing: message = "No ticket for the preferred realm. Sign in to that realm."
-        case .preferredExpired: message = "Preferred tickets expired. Renew one in Ticket Viewer."
+        case .preferredExpired: message = "Preferred tickets expired. Sign in again in Ticket Viewer."
         case .preferredAmbiguous: message = "Several tickets match the preferred realm. Choose one in the menu."
         case .preferredActive: message = "A valid ticket for the preferred realm is the default."
         case .switchToPreferred: message = "Waiting to restore the preferred realm."
@@ -536,6 +559,82 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func returnNow() {
         guard canSwitch else { return }
         request(.endTemporary, source: .ended)
+    }
+
+    private func confirmRenewal(_ selected: Credential, opening app: String? = nil) -> Bool {
+        guard let expiry = selected.expires else { return false }
+        let alert = NSAlert()
+        alert.messageText = app.map { "Renew the Kerberos ticket and open \($0)?" }
+            ?? "Renew the default Kerberos ticket?"
+        alert.informativeText = """
+        \(selected.principal)
+        Expires \(expiry.formatted(date: .abbreviated, time: .shortened))
+
+        macOS will contact the Kerberos server if this ticket is renewable. Cached service tickets may be replaced and apps may need to reconnect.
+        """
+        if app != nil {
+            alert.informativeText += "\n\nThe renewed ticket will be the default for all apps. Existing sign-ins may stay active."
+        }
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: app == nil ? "Renew Ticket" : "Renew & Open")
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    private struct RenewalProblem: LocalizedError {
+        let title: String
+        let message: String
+        var errorDescription: String? { title + ". " + message }
+    }
+
+    // Both entry points hold the same operation lock through the final re-read.
+    private func renewTicket(_ selected: Credential, policy: ManagedPolicy,
+                             launch: TicketSession.LaunchRenewal? = nil) async throws -> Date {
+        let outcome = await Task.detached(priority: .userInitiated) {
+            TicketRenewal.renew(selected, launch: launch, policy: policy) {
+                !UserDefaults.standard.bool(forKey: AppDelegate.readOnlyKey)
+            }
+        }.value
+        let snapshot = await perform(.observe, source: .renewalCheck)
+        switch outcome {
+        case .renewed(let expiry):
+            if policy == ManagedPolicy.current, snapshot.issue == nil,
+               let current = credentials, let active = current.first(where: { $0.cacheName == selected.cacheName }),
+               active.rawPrincipal == selected.rawPrincipal, active.isDefault == selected.isDefault,
+               active.expires == expiry, active.isValid(at: Date()) { return expiry }
+            fallthrough
+        case .unconfirmed:
+            throw RenewalProblem(title: "Renewal unconfirmed", message: "Could not verify a later expiry for the same ticket. Check Ticket Viewer before retrying.")
+        case .notRenewable:
+            throw RenewalProblem(title: "Ticket is not renewable", message: "Sign in again through your SSO provider or Ticket Viewer.")
+        case .unavailable:
+            throw RenewalProblem(title: "Ticket unavailable", message: "The selected ticket changed, expired or could not be verified. Check Ticket Viewer.")
+        case .blocked:
+            throw RenewalProblem(title: "Renewal paused", message: "Check read-only diagnostics and Settings → Management.")
+        case .failed:
+            throw RenewalProblem(title: "Renewal failed", message: "Check your network and VPN. If the renewal period has ended, sign in again.")
+        }
+    }
+
+    @objc private func renewDefaultTicket(_ sender: NSMenuItem) {
+        let managed = ManagedPolicy.current
+        guard canSwitch, temporary == nil, managed.allowsNetwork,
+              let selected = sender.representedObject as? Credential,
+              managed.permitsSelection(in: selected.realm), TicketRenewal.eligible(selected, at: Date()),
+              confirmRenewal(selected), canSwitch, temporary == nil, managed == ManagedPolicy.current else { return }
+        diagnostics.busy = true
+        updates.setActivity(readOnly: readOnly, busy: true)
+        Task {
+            defer { finish() }
+            do {
+                let expiry = try await renewTicket(selected, policy: managed)
+                present("Ticket renewed", "The default ticket now expires \(expiry.formatted(date: .abbreviated, time: .standard)).")
+            } catch let problem as RenewalProblem {
+                present(problem.title, problem.message)
+            } catch {
+                present("Renewal unconfirmed", "Check the current default in Ticket Viewer.")
+            }
+        }
     }
 
     @objc private func checkAgain() { request(.observe, source: .check) }
@@ -609,8 +708,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func openClient(_ target: ClientTarget) {
-        guard canSwitch else { return }
+    private var launchRenewalBlock: String? {
+        if !ManagedPolicy.current.allowsNetwork { return "Managed settings prevent ticket renewal." }
+        if temporary != nil { return "End the temporary selection before renewing." }
+        if preferredRealm == nil { return "Choose a preferred realm first." }
+        return nil
+    }
+
+    private func prepareLaunchRenewal(_ approval: ClientApproval) async throws -> TicketSession.Request? {
+        let managed = ManagedPolicy.current
+        let original = session
+        let snapshot = await perform(.observe, source: .launch)
+        if let issue = snapshot.issue { throw issue }
+        guard let tickets = snapshot.current, original == session else { throw TicketSession.Issue.unavailable }
+        let plan = try original.renewalPlan(in: tickets, at: Date())
+        guard confirmRenewal(plan.ticket, opening: approval.name) else { return nil }
+        _ = try await applications.revalidate(approval)
+        guard session == original, managed == ManagedPolicy.current, !updates.relaunching else {
+            throw TicketSession.Issue.unavailable
+        }
+        let expiry = try await renewTicket(plan.ticket, policy: managed, launch: plan)
+        // A replacement app must not inherit approval to change the default.
+        _ = try await applications.revalidate(approval)
+        guard session == original, managed == ManagedPolicy.current else { throw TicketSession.Issue.unavailable }
+        return .launchRenewed(plan, expiry: expiry)
+    }
+
+    private func openClient(_ target: ClientTarget, renew: Bool) {
+        guard canSwitch, !renew || launchRenewalBlock == nil else { return }
         diagnostics.busy = true
         updates.setActivity(readOnly: readOnly, busy: true)
         Task {
@@ -618,13 +743,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             do {
                 guard preferredRealm != nil else { throw KerberosError.invalidRealm }
                 guard let approval = try await applications.prepare(target) else { return }
-                let result = await perform(.launch, source: .launch)
+                var request = TicketSession.Request.launch
+                if renew {
+                    guard let confirmed = try await prepareLaunchRenewal(approval) else { return }
+                    request = confirmed
+                }
+                let result = await perform(request, source: .launch)
                 if let issue = result.issue { throw issue }
                 guard let tickets = result.current, let active = tickets.first(where: \.isDefault),
                       let realm = preferredRealm, active.realm.caseInsensitiveCompare(realm) == .orderedSame,
                       active.isValid(at: Date()) else { throw KerberosError.notConfirmed }
                 let matches = tickets.filter { $0.realm.caseInsensitiveCompare(realm) == .orderedSame && $0.isValid(at: Date()) }
-                if matches.count > 1 {
+                if !renew && matches.count > 1 {
                     let alert = NSAlert()
                     alert.messageText = "Confirm the account for " + target.name
                     alert.informativeText = "Several tickets match. Continue with the current default?\n\n" + active.principal
@@ -636,16 +766,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let final = await perform(.observe, source: .check)
                 if let issue = final.issue { throw issue }
                 let url = try await applications.revalidate(approval)
-                guard !readOnly, ManagedPolicy.current.permitsSelection(in: active.realm),
+                guard !readOnly, !updates.relaunching, ManagedPolicy.current.permitsSelection(in: active.realm),
                       active.realm.caseInsensitiveCompare(preferredRealm ?? "") == .orderedSame,
                       let current = final.current, active.isConfirmedDefault(in: current, at: Date()),
                       temporary.map({ $0.expiresAt > Date() }) ?? true else { throw KerberosError.notConfirmed }
+                if case .launchRenewed(_, let expiry) = request {
+                    guard session == result.session, launchRenewalBlock == nil,
+                          current.first(where: \.isDefault)?.expires == expiry else { throw KerberosError.notConfirmed }
+                }
                 _ = try await NSWorkspace.shared.openApplication(at: url, configuration: .init())
                 logClient(.opened)
             } catch {
                 logClient(.blocked)
                 notify(.launchBlocked)
                 let detail = (error as? TicketSession.Issue)?.errorDescription
+                    ?? (error as? RenewalProblem)?.errorDescription
                     ?? (error as? KerberosError)?.errorDescription
                     ?? (error as? ClientError)?.errorDescription
                     ?? "macOS could not open this application. Check the installation."

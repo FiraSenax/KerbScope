@@ -157,6 +157,93 @@ import Testing
         #expect(history.entries.last?.receiptChanged == false)
     }
 
+    @Test func successfulSettingsTripRechecksExactlyOnce() {
+        typealias Event = PlatformSSOReturnCheck.Event
+        let trips: [[Event]] = [
+            [.begin, .opened(true), .becameKey, .resignedKey, .becameKey],
+            [.begin, .resignedKey, .opened(true), .becameKey],
+            [.begin, .resignedKey, .becameKey, .opened(true)],
+            [.begin, .resignedKey, .becameKey, .resignedKey, .opened(true), .becameKey]
+        ]
+        for trip in trips {
+            var check = PlatformSSOReturnCheck()
+            let results = trip.map { check.handle($0) }
+            #expect(results.dropLast().allSatisfy { !$0 })
+            #expect(results.last == true)
+            #expect(!check.pending)
+            let repeats: [Event] = [.becameKey, .resignedKey, .becameKey]
+            #expect(repeats.map { check.handle($0) }.allSatisfy { !$0 })
+        }
+    }
+
+    @Test func unrelatedFocusFailedOpenAndCancelledTripsNeverRecheck() {
+        typealias Event = PlatformSSOReturnCheck.Event
+        let trips: [[Event]] = [
+            [.resignedKey, .becameKey],
+            [.begin, .opened(false), .resignedKey, .becameKey],
+            [.begin, .resignedKey, .becameKey, .opened(false)],
+            [.begin, .cancel, .opened(true), .resignedKey, .becameKey],
+            [.begin, .opened(true), .cancel, .resignedKey, .becameKey],
+            [.begin, .opened(true), .resignedKey, .cancel, .becameKey]
+        ]
+        for trip in trips {
+            var check = PlatformSSOReturnCheck()
+            let results = trip.map { check.handle($0) }
+            #expect(results.allSatisfy { !$0 })
+            #expect(!check.pending)
+        }
+    }
+
+    @Test func receiptComparisonDistinguishesLaterEarlierAndUnchanged() {
+        let initial = status(fixture)
+        let newer = status(fixture.replacingOccurrences(of: "2025-12-29", with: "2025-12-30"))
+        var history = PlatformSSOHistory()
+        history.record(initial, after: nil, at: now)
+        history.record(newer, after: initial, at: now)
+        history.record(newer, after: newer, at: now)
+        history.record(initial, after: newer, at: now)
+        #expect(history.entries.map(\.receipt) == [nil, .later, .same, .earlier])
+        #expect(initial.registrationConfirmed)
+        #expect(!String(reflecting: history).contains("2025-12"))
+    }
+
+    @Test func receiptComparisonSeparatesUnrecognizedExtensionsAndTeams() {
+        let fields = #""extensionIdentifier":"private-extension","teamIdentifier":"private-team""#
+        let initial = status(configured(fields))
+        var history = PlatformSSOHistory()
+        for identifiers in [fields, fields.replacingOccurrences(of: "private-extension", with: "other-extension"),
+                            fields.replacingOccurrences(of: "private-team", with: "other-team")] {
+            let newer = status(configured(identifiers).replacingOccurrences(of: "2025-12-29", with: "2025-12-30"))
+            #expect(initial.providerName == nil && newer.providerName == nil)
+            history.record(newer, after: initial, at: now)
+        }
+        #expect(history.entries.map(\.receipt) == [.later, .unavailable, .unavailable])
+        for value in ["private-extension", "private-team"] {
+            #expect(!String(reflecting: initial).contains(value))
+            #expect(!String(reflecting: history).contains(value))
+        }
+    }
+
+    @Test func missingOrConflictingEvidenceCannotSuggestRenewal() {
+        let current = status(fixture)
+        let incomplete = fixture.replacingOccurrences(of: #""registrationCompleted": true"#,
+                                                      with: #""registrationCompleted": false"#)
+        var history = PlatformSSOHistory()
+        for input in [empty, "unrecognized", incomplete,
+                      fixture.replacingOccurrences(of: "2025-12-29", with: "2026-01-03"),
+                      fixture.replacingOccurrences(of: "(Not Expired)", with: "(Expired)"),
+                      fixture.replacingOccurrences(of: "2025-12-29T01:51:40Z", with: "unknown"),
+                      configured(#""extensionIdentifier":"com.okta.mobile.auth-service-extension""#)] {
+            let other = status(input)
+            history.record(other, after: current, at: now)
+            history.record(current, after: other, at: now)
+            #expect(history.entries.suffix(2).allSatisfy { $0.receipt == .unavailable && !$0.receiptChanged })
+        }
+        #expect(!status(empty).registrationConfirmed)
+        #expect(!status(incomplete).registrationConfirmed)
+        #expect(!status("unknown").registrationConfirmed)
+    }
+
     @Test func smartCardAndSigningCertificateAreDisplayOnly() {
         // Synthetic self-signed X.509 certificate with an expiration of 2026-12-30 23:55:30 UTC.
         let der = """

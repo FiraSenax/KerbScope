@@ -32,6 +32,16 @@ final class PlatformSSOWindow: NSWindow {
         super.close()
     }
 
+    override func resignKey() {
+        super.resignKey()
+        model.focusChanged(.resignedKey)
+    }
+
+    override func becomeKey() {
+        super.becomeKey()
+        model.focusChanged(.becameKey)
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command {
             switch event.charactersIgnoringModifiers {
@@ -50,9 +60,28 @@ private final class PlatformSSOModel: ObservableObject {
     @Published private(set) var snapshot: (status: PlatformSSOStatus, date: Date)?
     @Published private(set) var reading = false
     @Published private(set) var history = PlatformSSOHistory()
+    @Published private(set) var settingsUnavailable = false
+    @Published private(set) var returnCheck = PlatformSSOReturnCheck()
     private var request: Task<Void, Never>?
 
+    func openUsersAndGroups() {
+        guard !reading, snapshot != nil else { return }
+        _ = returnCheck.handle(.begin)
+        let pane = URL(string: "x-apple.systempreferences:com.apple.Users-Groups-Settings.extension")
+        let opened = pane.map { NSWorkspace.shared.open($0) } == true
+        guard returnCheck.pending else { return }
+        settingsUnavailable = !opened
+        if returnCheck.handle(.opened(opened)) { refresh() }
+    }
+
+    func focusChanged(_ event: PlatformSSOReturnCheck.Event) {
+        guard returnCheck.pending else { return }
+        if returnCheck.handle(event) { refresh() }
+    }
+
     func refresh() {
+        _ = returnCheck.handle(.cancel)
+        settingsUnavailable = false
         guard !reading else { return }
         reading = true
         request = Task {
@@ -68,10 +97,12 @@ private final class PlatformSSOModel: ObservableObject {
     }
 
     func clear() {
+        _ = returnCheck.handle(.cancel)
         request?.cancel()
         request = nil
         reading = false
         history = PlatformSSOHistory()
+        settingsUnavailable = false
         snapshot = nil
     }
 }
@@ -95,10 +126,10 @@ private struct PlatformSSOView: View {
                 Spacer()
                 if model.reading { ProgressView().controlSize(.small).accessibilityLabel("Reading local status") }
                 Button(action: model.refresh) {
-                    Label("Refresh", systemImage: "arrow.clockwise")
+                    Label("Refresh Status", systemImage: "arrow.clockwise")
                 }
                 .disabled(model.reading)
-                .help("Read the current status from macOS (⌘R)")
+                .help("Read the current status from macOS without requesting a new token (⌘R)")
             }
             .padding(20)
             Divider()
@@ -107,9 +138,10 @@ private struct PlatformSSOView: View {
                     if let status = model.snapshot?.status {
                         VStack(alignment: .leading, spacing: 16) {
                             summary(status)
+                            renewal(status)
                             history
-                            section("Configuration", symbol: "slider.horizontal.3", fields: status.configuration)
                             section("Session", symbol: "clock", fields: status.session)
+                            section("Configuration", symbol: "slider.horizontal.3", fields: status.configuration)
                             section("Keys", symbol: "key", fields: status.keys)
                         }
                         .padding(20)
@@ -121,15 +153,36 @@ private struct PlatformSSOView: View {
                 }
             }
             Divider()
-            VStack(alignment: .leading, spacing: 5) {
-                Label("Review your registration in System Settings → Users & Groups.", systemImage: "gearshape")
-                Label("Closing this window clears its status and history.", systemImage: "lock")
-            }
-            .font(.callout).foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 20).padding(.vertical, 12)
+            Label("Closing this window clears its status and history.", systemImage: "lock")
+                .font(.callout).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20).padding(.vertical, 12)
         }
         .textSelection(.disabled)
+    }
+
+    private func renewal(_ status: PlatformSSOStatus) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("Token renewal", systemImage: "arrow.triangle.2.circlepath").font(.headline)
+                Spacer()
+                Button("Open Users & Groups…", action: model.openUsersAndGroups)
+                    .disabled(model.reading || model.returnCheck.pending)
+                    .help("Open System Settings. KerbScope checks status once when you return to this window.")
+            }
+            Text(status.registrationConfirmed
+                 ? "Open your account details and use the token refresh option if available. KerbScope checks status once when you return to this window."
+                 : "Check your account’s Platform SSO registration in System Settings. macOS controls whether token refresh is available.")
+                .font(.callout).foregroundStyle(.secondary)
+            if model.settingsUnavailable {
+                Text("Open System Settings → Users & Groups manually, then click Refresh Status here.").foregroundStyle(.orange)
+            } else if model.returnCheck.pending {
+                Text("Waiting for you to return. You can also click Refresh Status now.").foregroundStyle(.secondary)
+            } else if !model.reading, let receipt = model.history.entries.last?.receipt {
+                Text("Since the previous check · \(receipt.rawValue)").font(.callout.weight(.medium))
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private var history: some View {
@@ -147,9 +200,9 @@ private struct PlatformSSOView: View {
                         VStack(alignment: .trailing, spacing: 3) {
                             Text("Device · \(entry.registration)")
                             Text("Tokens · \(entry.session)")
-                            if entry.receiptChanged {
-                                Label("Receipt time changed", systemImage: "arrow.triangle.2.circlepath")
-                                    .font(.callout).foregroundStyle(.secondary)
+                            if let receipt = entry.receipt {
+                                Text(receipt.rawValue).font(.callout).foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.trailing)
                             }
                         }
                     }

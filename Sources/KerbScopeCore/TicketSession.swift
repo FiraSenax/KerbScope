@@ -19,6 +19,36 @@ public struct TicketSession: Sendable, Equatable {
 
     public enum Request: Sendable, Equatable {
         case observe, maintain, endTemporary, launch, select(Credential, minutes: Int?)
+        case launchRenewed(LaunchRenewal, expiry: Date)
+    }
+
+    /// Valid for one confirmation only. Re-evaluate the normal launch policy at
+    /// every step so a different account cannot inherit the user's approval.
+    public struct LaunchRenewal: Equatable, Sendable {
+        public let ticket: Credential
+        fileprivate let session: TicketSession
+        fileprivate let otherDefault: Credential?
+
+        func match(in tickets: [Credential], at date: Date) -> Credential? {
+            guard let fresh = try? session.renewalPlan(in: tickets, at: date),
+                  fresh.otherDefault == otherDefault,
+                  fresh.ticket.cacheName == ticket.cacheName,
+                  fresh.ticket.rawPrincipal == ticket.rawPrincipal,
+                  fresh.ticket.isDefault == ticket.isDefault else { return nil }
+            return fresh.ticket
+        }
+    }
+
+    public func renewalPlan(in tickets: [Credential], at date: Date) throws -> LaunchRenewal {
+        guard !readOnly else { throw Issue.readOnly }
+        guard temporary == nil else { throw Issue.temporaryConflict }
+        guard management?.readOnly != true, management?.allowsNetwork != false else { throw KerberosError.managed }
+        guard Credential.isConsistentSnapshot(tickets) else { throw KerberosError.invalidSnapshot }
+        let current = tickets.first(where: \.isDefault)
+        guard let ticket = try launchTarget(in: tickets, at: date) ?? current,
+              TicketRenewal.supportsRenewal(ticket, at: date) else { throw Issue.unavailable }
+        guard management?.permitsSelection(in: ticket.realm) != false else { throw KerberosError.managed }
+        return LaunchRenewal(ticket: ticket, session: self, otherDefault: ticket.isDefault ? nil : current)
     }
 
     public enum Issue: LocalizedError, Equatable, Sendable {
@@ -71,6 +101,11 @@ public struct TicketSession: Sendable, Equatable {
             case .observe: return result
             case .launch:
                 target = try launchTarget(in: tickets, at: date)
+            case let .launchRenewed(plan, expiry):
+                guard plan.session == self, let original = plan.ticket.expires, expiry > original,
+                      let renewed = plan.match(in: tickets, at: date), renewed.expires == expiry
+                else { throw Issue.unavailable }
+                target = renewed.isDefault ? nil : renewed
             case let .select(selected, minutes):
                 guard management?.permitsSelection(in: selected.realm) != false,
                       minutes == nil || management?.preferredRealm == nil else { throw KerberosError.managed }
@@ -124,6 +159,10 @@ public struct TicketSession: Sendable, Equatable {
                 guard Credential.isConsistentSnapshot(updated) else { throw KerberosError.invalidSnapshot }
                 result.current = updated
                 guard target.isConfirmedDefault(in: updated, at: now()) else { throw KerberosError.notConfirmed }
+                if case .launchRenewed(_, let expiry) = request,
+                   updated.first(where: \.isDefault)?.expires != expiry {
+                    throw KerberosError.notConfirmed
+                }
             }
             result.session = next
         } catch let error as KerberosError {

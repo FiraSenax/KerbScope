@@ -19,7 +19,10 @@ public struct PlatformSSOStatus: Sendable {
     /// Based on the configured extension. Never infer the provider from installed apps or a realm.
     public private(set) var providerName: String?
     public private(set) var requiresUserSignIn = false
+    /// Registration evidence only. macOS decides whether to offer a token refresh.
+    public private(set) var registrationConfirmed = false
     fileprivate var registration: Bool?
+    fileprivate var providerComparison: Int?
     fileprivate var received: Date?
     fileprivate var lifetime: Lifetime = .unknown
 
@@ -89,6 +92,8 @@ public struct PlatformSSOStatus: Sendable {
         }
         let consistent = registered == true && state && methods.count <= 1 && !methods.contains("Unknown")
             && !provider.conflicting
+        let registrationConfirmed = consistent && login != nil && user?.registrationCompleted != false
+            && login?.registrationCompleted != false
         let exchangeFailed = failures > 0 || imports.contains { $0.exchangeRequired == true && $0.importSuccessful == false }
         var needsSignIn = false
         let result: (Health, String)
@@ -111,19 +116,59 @@ public struct PlatformSSOStatus: Sendable {
         }
         return Self(health: result.0, summary: result.1, configuration: fields, session: session,
                     keys: report.keyDetails(now: now), providerName: provider.name, requiresUserSignIn: needsSignIn,
-                    registration: registered, received: dates?.received, lifetime: lifetime)
+                    registrationConfirmed: registrationConfirmed, registration: registered,
+                    providerComparison: provider.comparison,
+                    received: registrationConfirmed && lifetime != .unknown ? dates?.received : nil, lifetime: lifetime)
+    }
+}
+
+/// Opening System Settings can synchronously change window focus. Wait for
+/// both a successful open and a full leave/return before consuming the check.
+public struct PlatformSSOReturnCheck: Sendable {
+    private enum Phase { case idle, opening, openingAway, openingReturned, waiting, away }
+    private var phase: Phase = .idle
+    public var pending: Bool { phase != .idle }
+    public init() {}
+
+    public enum Event: Sendable {
+        case begin, opened(Bool), resignedKey, becameKey, cancel
+    }
+
+    /// Returns true exactly once when the inspector should re-read local status.
+    public mutating func handle(_ event: Event) -> Bool {
+        switch (phase, event) {
+        case (_, .begin): phase = .opening
+        case (_, .cancel), (_, .opened(false)): phase = .idle
+        case (.opening, .opened(true)): phase = .waiting
+        case (.opening, .resignedKey), (.openingReturned, .resignedKey): phase = .openingAway
+        case (.openingAway, .becameKey): phase = .openingReturned
+        case (.openingAway, .opened(true)), (.waiting, .resignedKey): phase = .away
+        case (.openingReturned, .opened(true)), (.away, .becameKey):
+            phase = .idle
+            return true
+        default: break
+        }
+        return false
     }
 }
 
 /// A separate short history for the inspector. No full snapshots, provider identifiers, token
 /// timestamps, public key data or certificate metadata survive a subsequent refresh.
 public struct PlatformSSOHistory: Sendable {
+    public enum ReceiptComparison: String, Sendable {
+        case later = "Later token receipt time"
+        case earlier = "Earlier token receipt time"
+        case same = "Unchanged token receipt time"
+        case unavailable = "Token receipt times unavailable for comparison"
+    }
+
     public struct Entry: Identifiable, Sendable {
         public let id: Int
         public let date: Date
         public let registration: String
         public let session: String
-        public let receiptChanged: Bool
+        public let receipt: ReceiptComparison?
+        public var receiptChanged: Bool { receipt == .later || receipt == .earlier }
     }
 
     public static let capacity = 12
@@ -132,10 +177,15 @@ public struct PlatformSSOHistory: Sendable {
 
     public mutating func record(_ status: PlatformSSOStatus, after previous: PlatformSSOStatus?, at date: Date) {
         let id = (entries.last?.id ?? 0) + 1
-        let changed = status.received != nil && previous?.received != nil && status.received != previous?.received
+        let receipt = previous.map { prior -> ReceiptComparison in
+            guard let provider = prior.providerComparison, provider == status.providerComparison,
+                  let before = prior.received, let after = status.received else { return .unavailable }
+            if after == before { return .same }
+            return after > before ? .later : .earlier
+        }
         let registration = status.registration.map { $0 ? "Registered" : "Incomplete" } ?? "Unknown"
         let session = status.health == .unavailable ? "Unavailable" : status.lifetime.rawValue
-        entries.append(Entry(id: id, date: date, registration: registration, session: session, receiptChanged: changed))
+        entries.append(Entry(id: id, date: date, registration: registration, session: session, receipt: receipt))
         if entries.count > Self.capacity { entries.removeFirst() }
     }
 }
@@ -197,6 +247,7 @@ private struct ExtensionEvidence {
     let name: String?
     let conflicting: Bool
     let description: String
+    let comparison: Int?
 
     init(_ configurations: [Configuration]) {
         let extensions = Set(configurations.compactMap(\.extensionIdentifier))
@@ -204,6 +255,12 @@ private struct ExtensionEvidence {
         let provider = extensions.first.flatMap { Self.providers[$0] }
         conflicting = extensions.count > 1 || teams.count > 1
             || (provider != nil && !teams.isEmpty && teams.first != provider?.1)
+        // Compare adjacent snapshots even for unrecognized providers. Keep only a
+        // process-local hash in the snapshot, never the identifiers or a history key.
+        var hasher = Hasher()
+        hasher.combine(extensions.first)
+        hasher.combine(teams.first)
+        comparison = conflicting ? nil : hasher.finalize()
         name = conflicting ? nil : provider?.0
         if conflicting { description = "Conflicting identifiers" }
         else if let name { description = name }
