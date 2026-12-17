@@ -1,6 +1,6 @@
 import Foundation
 
-/// A renewal must stay bound to the exact default ticket the user approved.
+/// A renewal must stay bound to the exact ticket the user approved.
 /// The service-ticket list is read only for the local TGT flags and never retained.
 public enum TicketRenewal {
     public enum Outcome: Equatable, Sendable {
@@ -14,13 +14,17 @@ public enum TicketRenewal {
     }
 
     public static func eligible(_ ticket: Credential, at date: Date) -> Bool {
-        ticket.isDefault && ticket.isValid(at: date) && ticket.hasIdentity &&
+        ticket.isDefault && supportsRenewal(ticket, at: date)
+    }
+
+    static func supportsRenewal(_ ticket: Credential, at date: Date) -> Bool {
+        ticket.isValid(at: date) && ticket.hasIdentity &&
             supports(ticket.cacheName) && EnvironmentChecks.validRealm(ticket.realm)
     }
 
-    public static func renewDefault(_ ticket: Credential, policy: ManagedPolicy,
-                                    mayChange: () -> Bool) -> Outcome {
-        run(ticket, list: Kerberos.list,
+    public static func renew(_ ticket: Credential, launch: TicketSession.LaunchRenewal? = nil,
+                             policy: ManagedPolicy, mayChange: () -> Bool) -> Outcome {
+        run(ticket, launch: launch, list: Kerberos.list,
             details: { try KerberosCommand.flags($0).run() },
             renew: { _ = try KerberosCommand.renew($0).run() },
             allowed: {
@@ -29,23 +33,25 @@ public enum TicketRenewal {
             }, now: Date.init)
     }
 
-    static func run(_ selected: Credential, list: () throws -> [Credential],
+    static func run(_ selected: Credential, launch: TicketSession.LaunchRenewal? = nil,
+                    list: () throws -> [Credential],
                     details: (String) throws -> String, renew: (String) throws -> Void,
                     allowed: () -> Bool, now: () -> Date) -> Outcome {
         guard allowed() else { return .blocked }
-        guard eligible(selected, at: now()), let oldExpiry = selected.expires else { return .unavailable }
+        guard supportsRenewal(selected, at: now()), let oldExpiry = selected.expires,
+              launch.map({ $0.ticket == selected }) ?? selected.isDefault else { return .unavailable }
+        func target(in tickets: [Credential]) -> Credential? {
+            if let launch { return launch.match(in: tickets, at: now()) }
+            guard Credential.isConsistentSnapshot(tickets) else { return nil }
+            return tickets.first(where: \.isDefault)
+        }
         do {
-            let before = try list()
-            guard Credential.isConsistentSnapshot(before), before.first(where: \.isDefault) == selected else {
-                return .unavailable
-            }
+            guard try target(in: list()) == selected else { return .unavailable }
             let report = try details(selected.cacheName)
             guard let renewable = renewableTGT(report, for: selected, now: now()) else { return .unavailable }
             guard renewable else { return .notRenewable }
             // Metadata inspection can take time. Recheck the selection before changing the cache.
-            let fresh = try list()
-            guard Credential.isConsistentSnapshot(fresh), fresh.first(where: \.isDefault) == selected,
-                  selected.isValid(at: now()) else { return .unavailable }
+            guard try target(in: list()) == selected, selected.isValid(at: now()) else { return .unavailable }
         } catch { return .unavailable }
 
         guard allowed() else { return .blocked }
@@ -53,10 +59,9 @@ public enum TicketRenewal {
         catch KerberosError.timedOut { return .unconfirmed }
         catch { return .failed }
 
-        guard let after = try? list(), Credential.isConsistentSnapshot(after),
-              let active = after.first(where: \.isDefault), active.cacheName == selected.cacheName,
-              active.rawPrincipal == selected.rawPrincipal, active.isValid(at: now()),
-              let expiry = active.expires, expiry > oldExpiry else { return .unconfirmed }
+        guard let updated = try? target(in: list()), updated.cacheName == selected.cacheName,
+              updated.rawPrincipal == selected.rawPrincipal, updated.isValid(at: now()),
+              let expiry = updated.expires, expiry > oldExpiry else { return .unconfirmed }
         return .renewed(expiry)
     }
 

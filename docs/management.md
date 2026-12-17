@@ -46,7 +46,8 @@ checks and exports until corrected. **Management** lists the invalid keys.
 Unknown keys are ignored. These controls apply inside KerbScope. They cannot
 restrict Ticket Viewer, other clients, or system tools.
 
-**Renew Default Ticket…** respects `ManagedReadOnly`, `ManagedPreferredRealm`
+**Renew Default Ticket…** and **Renew Ticket & Open…** respect
+`ManagedReadOnly`, `ManagedPreferredRealm`
 and `ManagedAllowNetworkChecks`. The user must confirm the renewal. Platform
 SSO token refresh is controlled by macOS and the identity provider.
 

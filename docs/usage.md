@@ -34,8 +34,9 @@ diagnostics.
 
 To request a new Platform SSO token, choose **Open Users & Groups…**.
 Open your account details in macOS and choose **Refresh Token** if available.
-Complete any sign-in with macOS, return to KerbScope and choose **Refresh
-Status** again. The comparison shows whether the reported receipt time moved
+Complete any sign-in with macOS and return to the Platform SSO window.
+KerbScope checks status once when the window regains focus. You can also
+choose **Refresh Status** yourself. The comparison shows whether the reported receipt time moved
 forward, stayed the same, moved backward or could not be compared. A later
 receipt alone cannot confirm which account an application is using.
 
@@ -238,14 +239,26 @@ Renewing a Kerberos ticket and refreshing Platform SSO are separate actions.
    The first launch asks you to review the path, signed identifier and
    publisher. Applications must be installed locally under Applications or
    the supported macOS system directories.
-3. KerbScope verifies the publisher and installation, warns about a
-   running client and checks the ticket before opening the app. A launch
-   can switch the default even when periodic switching is off. If several
-   valid accounts match, confirm the active account or cancel and select
-   the intended one in the menu.
+3. Choose **Check Ticket & Open** for the usual launch, or **Renew Ticket
+   & Open…** to require a longer ticket lifetime first. KerbScope verifies
+   the installation and warns about an existing session. Review the
+   account and expiry before confirming renewal. If several valid accounts
+   match, confirm the active one or cancel and select the intended account.
 4. Verify the sign-in inside the client. A changed default also affects
    other applications and remains in effect if macOS cannot open the app.
    Launches from Finder and the Dock bypass KerbScope.
+
+**Renew Ticket & Open…** uses the preferred realm for this launch. It renews
+the confirmed ticket in its own cache and checks for a later expiry before
+making it the default. If renewal fails or the approved account changes,
+KerbScope stops the launch. The same restrictions as for [default ticket
+renewal](#renew-the-default-kerberos-ticket) apply. End a temporary selection
+first. There is no automatic retry or fallback to a normal launch.
+
+The general **Renew Default Ticket…** command still acts on the current
+default without launching a client. Both commands operate on Kerberos
+tickets shared by the macOS session. They cannot refresh an application's
+private session or the system-wide Platform SSO token.
 
 **Choose Installation** changes a built-in selection. **Forget Application**
 removes an approval. Built-in profiles stay in the menu. A stored path
@@ -255,7 +268,9 @@ team. A signed update with the same identity can be used after revalidation.
 
 ### Example with SAP GUI for Java and Secure Login Client
 
-Choose the realm configured for the service, then **Applications → SAP GUI**.
+Choose the realm configured for the service, then **Applications → SAP GUI
+→ Renew Ticket & Open…** to renew before launch. Use **Check Ticket & Open**
+to keep the existing lifetime.
 The app checks for a running GUI and Secure Login Client (SLC) before
 proceeding. A warning means an existing session might still be in use.
 KerbScope neither closes clients nor inspects their internal caches. Check

@@ -120,6 +120,36 @@ public struct PlatformSSOStatus: Sendable {
     }
 }
 
+/// Opening System Settings can synchronously change window focus. Wait for
+/// both a successful open and a full leave/return before consuming the check.
+public struct PlatformSSOReturnCheck: Sendable {
+    private enum Phase { case idle, opening, openingAway, openingReturned, waiting, away }
+    private var phase: Phase = .idle
+    public var pending: Bool { phase != .idle }
+    public init() {}
+
+    public enum Event: Sendable {
+        case begin, opened(Bool), resignedKey, becameKey, cancel
+    }
+
+    /// Returns true exactly once when the inspector should re-read local status.
+    public mutating func handle(_ event: Event) -> Bool {
+        switch (phase, event) {
+        case (_, .begin): phase = .opening
+        case (_, .cancel), (_, .opened(false)): phase = .idle
+        case (.opening, .opened(true)): phase = .waiting
+        case (.opening, .resignedKey), (.openingReturned, .resignedKey): phase = .openingAway
+        case (.openingAway, .becameKey): phase = .openingReturned
+        case (.openingAway, .opened(true)), (.waiting, .resignedKey): phase = .away
+        case (.openingReturned, .opened(true)), (.away, .becameKey):
+            phase = .idle
+            return true
+        default: break
+        }
+        return false
+    }
+}
+
 /// A separate short history for the inspector. No full snapshots, provider identifiers, token
 /// timestamps, public key data or certificate metadata survive a subsequent refresh.
 public struct PlatformSSOHistory: Sendable {

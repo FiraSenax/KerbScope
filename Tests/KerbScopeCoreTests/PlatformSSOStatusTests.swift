@@ -157,6 +157,43 @@ import Testing
         #expect(history.entries.last?.receiptChanged == false)
     }
 
+    @Test func successfulSettingsTripRechecksExactlyOnce() {
+        typealias Event = PlatformSSOReturnCheck.Event
+        let trips: [[Event]] = [
+            [.begin, .opened(true), .becameKey, .resignedKey, .becameKey],
+            [.begin, .resignedKey, .opened(true), .becameKey],
+            [.begin, .resignedKey, .becameKey, .opened(true)],
+            [.begin, .resignedKey, .becameKey, .resignedKey, .opened(true), .becameKey]
+        ]
+        for trip in trips {
+            var check = PlatformSSOReturnCheck()
+            let results = trip.map { check.handle($0) }
+            #expect(results.dropLast().allSatisfy { !$0 })
+            #expect(results.last == true)
+            #expect(!check.pending)
+            let repeats: [Event] = [.becameKey, .resignedKey, .becameKey]
+            #expect(repeats.map { check.handle($0) }.allSatisfy { !$0 })
+        }
+    }
+
+    @Test func unrelatedFocusFailedOpenAndCancelledTripsNeverRecheck() {
+        typealias Event = PlatformSSOReturnCheck.Event
+        let trips: [[Event]] = [
+            [.resignedKey, .becameKey],
+            [.begin, .opened(false), .resignedKey, .becameKey],
+            [.begin, .resignedKey, .becameKey, .opened(false)],
+            [.begin, .cancel, .opened(true), .resignedKey, .becameKey],
+            [.begin, .opened(true), .cancel, .resignedKey, .becameKey],
+            [.begin, .opened(true), .resignedKey, .cancel, .becameKey]
+        ]
+        for trip in trips {
+            var check = PlatformSSOReturnCheck()
+            let results = trip.map { check.handle($0) }
+            #expect(results.allSatisfy { !$0 })
+            #expect(!check.pending)
+        }
+    }
+
     @Test func receiptComparisonDistinguishesLaterEarlierAndUnchanged() {
         let initial = status(fixture)
         let newer = status(fixture.replacingOccurrences(of: "2025-12-29", with: "2025-12-30"))

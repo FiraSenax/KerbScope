@@ -32,6 +32,16 @@ final class PlatformSSOWindow: NSWindow {
         super.close()
     }
 
+    override func resignKey() {
+        super.resignKey()
+        model.focusChanged(.resignedKey)
+    }
+
+    override func becomeKey() {
+        super.becomeKey()
+        model.focusChanged(.becameKey)
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command {
             switch event.charactersIgnoringModifiers {
@@ -51,14 +61,27 @@ private final class PlatformSSOModel: ObservableObject {
     @Published private(set) var reading = false
     @Published private(set) var history = PlatformSSOHistory()
     @Published private(set) var settingsUnavailable = false
+    @Published private(set) var returnCheck = PlatformSSOReturnCheck()
     private var request: Task<Void, Never>?
 
     func openUsersAndGroups() {
+        guard !reading, snapshot != nil else { return }
+        _ = returnCheck.handle(.begin)
         let pane = URL(string: "x-apple.systempreferences:com.apple.Users-Groups-Settings.extension")
-        settingsUnavailable = pane.map { NSWorkspace.shared.open($0) } != true
+        let opened = pane.map { NSWorkspace.shared.open($0) } == true
+        guard returnCheck.pending else { return }
+        settingsUnavailable = !opened
+        if returnCheck.handle(.opened(opened)) { refresh() }
+    }
+
+    func focusChanged(_ event: PlatformSSOReturnCheck.Event) {
+        guard returnCheck.pending else { return }
+        if returnCheck.handle(event) { refresh() }
     }
 
     func refresh() {
+        _ = returnCheck.handle(.cancel)
+        settingsUnavailable = false
         guard !reading else { return }
         reading = true
         request = Task {
@@ -74,6 +97,7 @@ private final class PlatformSSOModel: ObservableObject {
     }
 
     func clear() {
+        _ = returnCheck.handle(.cancel)
         request?.cancel()
         request = nil
         reading = false
@@ -143,17 +167,18 @@ private struct PlatformSSOView: View {
                 Label("Token renewal", systemImage: "arrow.triangle.2.circlepath").font(.headline)
                 Spacer()
                 Button("Open Users & Groups…", action: model.openUsersAndGroups)
-                    .disabled(model.reading)
-                    .help("Open System Settings. macOS handles authentication and token renewal.")
+                    .disabled(model.reading || model.returnCheck.pending)
+                    .help("Open System Settings. KerbScope checks status once when you return to this window.")
             }
             Text(status.registrationConfirmed
-                 ? "Open your account details and use the token refresh option if available. Then return here and click Refresh Status to compare receipt times."
+                 ? "Open your account details and use the token refresh option if available. KerbScope checks status once when you return to this window."
                  : "Check your account’s Platform SSO registration in System Settings. macOS controls whether token refresh is available.")
                 .font(.callout).foregroundStyle(.secondary)
             if model.settingsUnavailable {
-                Text("Open System Settings → Users & Groups manually.").foregroundStyle(.orange)
-            }
-            if let receipt = model.history.entries.last?.receipt, status.registrationConfirmed {
+                Text("Open System Settings → Users & Groups manually, then click Refresh Status here.").foregroundStyle(.orange)
+            } else if model.returnCheck.pending {
+                Text("Waiting for you to return. You can also click Refresh Status now.").foregroundStyle(.secondary)
+            } else if !model.reading, let receipt = model.history.entries.last?.receipt {
                 Text("Since the previous check · \(receipt.rawValue)").font(.callout.weight(.medium))
             }
         }
