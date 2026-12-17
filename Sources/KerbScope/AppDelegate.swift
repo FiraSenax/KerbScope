@@ -363,9 +363,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             item.toolTip = !canSwitch ? "Switching paused." : !managed.permitsSelection(in: c.realm)
                 ? "Your organization manages the preferred realm." : item.isEnabled ? "Click to make this the default credential."
-                                         : "Renew this ticket before selecting it."
+                                         : "Sign in again before selecting this ticket."
             menu.addItem(item)
         }
+
+        let renew = action("Renew Default Ticket…", #selector(renewDefaultTicket(_:)))
+        renew.isEnabled = false
+        if let active = creds.first(where: \.isDefault) {
+            renew.representedObject = active
+            if managed.readOnly || !managed.allowsNetwork || !managed.permitsSelection(in: active.realm) {
+                renew.toolTip = "Managed settings prevent renewal."
+            } else if readOnly {
+                renew.toolTip = "Renewal is paused during read-only diagnostics."
+            } else if temporary != nil {
+                renew.toolTip = "End the temporary selection before renewing."
+            } else if !TicketRenewal.eligible(active, at: now) {
+                renew.toolTip = "Requires a valid default ticket in a supported macOS cache. Check Ticket Viewer."
+            } else {
+                renew.isEnabled = canSwitch
+                renew.toolTip = "Check whether the default ticket is renewable and request a longer lifetime."
+            }
+        } else {
+            renew.toolTip = "Select a valid default ticket first."
+        }
+        menu.addItem(renew)
 
         menu.addItem(.separator())
 
@@ -469,13 +490,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .noTickets: message = "No tickets. Sign in or renew a ticket in Ticket Viewer."
         case .idle:
             if !creds.contains(where: { $0.isValid(at: now) }) {
-                message = "All tickets expired. Renew a ticket in Ticket Viewer."
+                message = "All tickets expired. Sign in again in Ticket Viewer."
             } else {
                 message = preferredRealm == nil ? "Choose a preferred realm to enable automatic switching."
                                                 : "Automatic switching is off."
             }
         case .preferredMissing: message = "No ticket for the preferred realm. Sign in to that realm."
-        case .preferredExpired: message = "Preferred tickets expired. Renew one in Ticket Viewer."
+        case .preferredExpired: message = "Preferred tickets expired. Sign in again in Ticket Viewer."
         case .preferredAmbiguous: message = "Several tickets match the preferred realm. Choose one in the menu."
         case .preferredActive: message = "A valid ticket for the preferred realm is the default."
         case .switchToPreferred: message = "Waiting to restore the preferred realm."
@@ -536,6 +557,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func returnNow() {
         guard canSwitch else { return }
         request(.endTemporary, source: .ended)
+    }
+
+    @objc private func renewDefaultTicket(_ sender: NSMenuItem) {
+        let managed = ManagedPolicy.current
+        guard canSwitch, temporary == nil, managed.allowsNetwork,
+              let selected = sender.representedObject as? Credential,
+              managed.permitsSelection(in: selected.realm), TicketRenewal.eligible(selected, at: Date()),
+              let expiry = selected.expires else { return }
+        let alert = NSAlert()
+        alert.messageText = "Renew the default Kerberos ticket?"
+        alert.informativeText = """
+        \(selected.principal)
+        Expires \(expiry.formatted(date: .abbreviated, time: .shortened))
+
+        macOS will contact the Kerberos server if this ticket is renewable. Cached service tickets may be replaced and apps may need to reconnect.
+        """
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Renew Ticket")
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertSecondButtonReturn, canSwitch, temporary == nil,
+              managed == ManagedPolicy.current else { return }
+
+        diagnostics.busy = true
+        updates.setActivity(readOnly: readOnly, busy: true)
+        Task {
+            defer { finish() }
+            let outcome = await Task.detached(priority: .userInitiated) {
+                TicketRenewal.renewDefault(selected, policy: managed) {
+                    !UserDefaults.standard.bool(forKey: AppDelegate.readOnlyKey)
+                }
+            }.value
+            await perform(.observe, source: .renewalCheck)
+            switch outcome {
+            case .renewed(let expiry):
+                if let current = credentials, selected.isConfirmedDefault(in: current, at: Date()),
+                   current.first(where: \.isDefault)?.expires == expiry {
+                    present("Ticket renewed", "The default ticket now expires \(expiry.formatted(date: .abbreviated, time: .standard)).")
+                    return
+                }
+                fallthrough
+            case .unconfirmed:
+                present("Renewal unconfirmed", "Could not verify a later expiry for the same default ticket. Check Ticket Viewer before retrying.")
+            case .notRenewable:
+                present("Ticket is not renewable", "Sign in again through your SSO provider or Ticket Viewer.")
+            case .unavailable:
+                present("Ticket unavailable", "The default ticket changed, expired or could not be verified. Check Ticket Viewer.")
+            case .blocked:
+                present("Renewal paused", "Check read-only diagnostics and Settings → Management.")
+            case .failed:
+                present("Renewal failed", "Check your network and VPN. If the renewal period has ended, sign in again.")
+            }
+        }
     }
 
     @objc private func checkAgain() { request(.observe, source: .check) }

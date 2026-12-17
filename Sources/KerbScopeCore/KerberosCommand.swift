@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 
 enum KerberosCommand {
-    case list, select(String), platformState
+    case list, select(String), platformState, flags(String), renew(String)
 
     func run() throws -> String {
         let process = Process()
@@ -13,6 +13,16 @@ enum KerberosCommand {
         case .select(let cache):
             process.executableURL = URL(fileURLWithPath: "/usr/bin/kswitch")
             process.arguments = ["--cache=\(cache)"]
+        case .flags(let cache):
+            guard TicketRenewal.supports(cache) else { throw failure }
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/klist")
+            process.arguments = ["--json", "-f", "--cache=\(cache)"]
+        case .renew(let cache):
+            guard TicketRenewal.supports(cache) else { throw failure }
+            // Renewal only, bound to one macOS cache. Never fall back to an initial sign-in.
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/kinit")
+            process.arguments = ["--renew", "--no-change-default", "--cache=\(cache)"]
+            return try run(process, timeout: 15, byteLimit: 16_384)
         case .platformState:
             process.executableURL = URL(fileURLWithPath: "/usr/bin/app-sso")
             process.arguments = ["platform", "-s"]
@@ -23,7 +33,8 @@ enum KerberosCommand {
 
     private var failure: KerberosError {
         switch self {
-        case .list, .platformState: return .readFailed
+        case .list, .platformState, .flags: return .readFailed
+        case .renew: return .renewalFailed
         case .select: return .switchFailed
         }
     }

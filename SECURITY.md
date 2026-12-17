@@ -64,6 +64,13 @@ and incident comparisons. It is plaintext. Review the frozen preview before
 saving to an approved location. The app creates a new file with owner-only
 permissions on filesystems that support them. It never uploads the file.
 
+**Renew Default Ticket…** asks for confirmation before contacting the
+Kerberos server through macOS. KerbScope checks the selected default, the
+local ticket-granting ticket and its renewable flag. It runs `/usr/bin/kinit`
+in renewal mode with the selected macOS cache and no interactive input.
+Renewal can replace cached service tickets. There is no password fallback.
+The app compares expiration times and keeps command output out of reports.
+
 Diagnostics never run network probes automatically. **Check DNS** discloses
 the preferred realm to the system resolver, possibly over multicast DNS
 for local names. **Check clock** sends an HTTPS HEAD request to www.apple.com.
@@ -79,7 +86,9 @@ does not record keystrokes.
 The **Platform SSO Status** window is separate from ticket diagnostics.
 Opening it leaves automatic ticket switching unchanged. Check the displayed
 configuration and session details before sharing a screenshot.
-The inspector keeps up to 12 readings until closed. The separate optional
+**Open Users & Groups…** opens System Settings. macOS handles any sign-in
+and token refresh. KerbScope compares reported receipt times and keeps
+up to 12 readings until the window closes. The separate optional
 expiry alert checks local macOS status every five minutes, at launch, on
 wake and session activation. It retains only the alert decision between checks.
 

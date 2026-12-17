@@ -110,6 +110,7 @@ public enum ObservationSource: String, Sendable {
     case start = "App started", poll = "Periodic check", wake = "Wake", unlock = "Session active"
     case followUp = "Follow-up", network = "Network change", vpn = "VPN configuration change"
     case diagnostics = "Read-only mode", resume = "Switching resumed", check = "Manual check"
+    case renewalCheck = "Ticket renewal check"
     case launch = "Application check", blocked = "Launch blocked", opened = "Application opened"
     case clientStart = "Client started", clientEnd = "Client exited"
     case select = "Manual selection", temporary = "Temporary selection", ended = "Return requested"

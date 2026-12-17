@@ -28,9 +28,16 @@ network change, wake or renewal, record the default before changing it.
 ## Check Platform SSO
 
 Choose **Platform SSO Status…** to read the current account's status.
-Use **Refresh** (⌘R) after a sign-in or network change. This separate
-window makes no changes. To pause automatic switching first, start
-read-only diagnostics.
+Use **Refresh Status** (⌘R) after a sign-in or network change. It reads
+the current state. To pause automatic switching first, start read-only
+diagnostics.
+
+To request a new Platform SSO token, choose **Open Users & Groups…**.
+Open your account details in macOS and choose **Refresh Token** if available.
+Complete any sign-in with macOS, return to KerbScope and choose **Refresh
+Status** again. The comparison shows whether the reported receipt time moved
+forward, stayed the same, moved backward or could not be compared. A later
+receipt alone cannot confirm which account an application is using.
 
 - Check device registration, login and user configuration, sign-in method,
   token receipt and expiry times and reported Kerberos import results.
@@ -204,7 +211,24 @@ Switches use `/usr/bin/kswitch`. KerbScope re-reads `/usr/bin/klist` and
 checks the cache, principal and expiry before confirming a change. If a
 record is incomplete or contradictory, the app pauses that operation.
 If multiple valid tickets match and none is active, select the intended
-account explicitly. KerbScope cannot issue or renew a ticket.
+account explicitly.
+
+### Renew the default Kerberos ticket
+
+1. Connect to the network or VPN for your realm and check the default
+   account in the menu. End any temporary selection first.
+2. Choose **Renew Default Ticket…**. Check the account and expiration time
+   before choosing **Renew Ticket**. macOS may replace cached service tickets
+   during renewal, so an application may need to reconnect.
+3. KerbScope checks the local ticket-granting ticket and asks macOS to extend
+   its lifetime only if it is valid and marked renewable. Success requires
+   a later expiration for the same default account and cache.
+
+Renewal requires a macOS `API:` cache with a UUID and a DNS-style realm.
+Read-only diagnostics and management restrictions can prevent it.
+If the ticket has expired or its renewal window has ended, sign in again
+through your SSO provider or Ticket Viewer. KerbScope never requests a password.
+Renewing a Kerberos ticket and refreshing Platform SSO are separate actions.
 
 ## Open an application with a checked ticket
 

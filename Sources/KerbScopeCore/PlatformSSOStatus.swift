@@ -19,6 +19,8 @@ public struct PlatformSSOStatus: Sendable {
     /// Based on the configured extension. Never infer the provider from installed apps or a realm.
     public private(set) var providerName: String?
     public private(set) var requiresUserSignIn = false
+    /// Registration evidence only. macOS decides whether to offer a token refresh.
+    public private(set) var registrationConfirmed = false
     fileprivate var registration: Bool?
     fileprivate var received: Date?
     fileprivate var lifetime: Lifetime = .unknown
@@ -89,6 +91,8 @@ public struct PlatformSSOStatus: Sendable {
         }
         let consistent = registered == true && state && methods.count <= 1 && !methods.contains("Unknown")
             && !provider.conflicting
+        let registrationConfirmed = consistent && login != nil && user?.registrationCompleted != false
+            && login?.registrationCompleted != false
         let exchangeFailed = failures > 0 || imports.contains { $0.exchangeRequired == true && $0.importSuccessful == false }
         var needsSignIn = false
         let result: (Health, String)
@@ -111,19 +115,28 @@ public struct PlatformSSOStatus: Sendable {
         }
         return Self(health: result.0, summary: result.1, configuration: fields, session: session,
                     keys: report.keyDetails(now: now), providerName: provider.name, requiresUserSignIn: needsSignIn,
-                    registration: registered, received: dates?.received, lifetime: lifetime)
+                    registrationConfirmed: registrationConfirmed, registration: registered,
+                    received: registrationConfirmed && lifetime != .unknown ? dates?.received : nil, lifetime: lifetime)
     }
 }
 
 /// A separate short history for the inspector. No full snapshots, provider identifiers, token
 /// timestamps, public key data or certificate metadata survive a subsequent refresh.
 public struct PlatformSSOHistory: Sendable {
+    public enum ReceiptComparison: String, Sendable {
+        case later = "Later token receipt time"
+        case earlier = "Earlier token receipt time"
+        case same = "Unchanged token receipt time"
+        case unavailable = "Token receipt times unavailable for comparison"
+    }
+
     public struct Entry: Identifiable, Sendable {
         public let id: Int
         public let date: Date
         public let registration: String
         public let session: String
-        public let receiptChanged: Bool
+        public let receipt: ReceiptComparison?
+        public var receiptChanged: Bool { receipt == .later || receipt == .earlier }
     }
 
     public static let capacity = 12
@@ -132,10 +145,15 @@ public struct PlatformSSOHistory: Sendable {
 
     public mutating func record(_ status: PlatformSSOStatus, after previous: PlatformSSOStatus?, at date: Date) {
         let id = (entries.last?.id ?? 0) + 1
-        let changed = status.received != nil && previous?.received != nil && status.received != previous?.received
+        let receipt = previous.map { prior -> ReceiptComparison in
+            guard prior.providerName == status.providerName,
+                  let before = prior.received, let after = status.received else { return .unavailable }
+            if after == before { return .same }
+            return after > before ? .later : .earlier
+        }
         let registration = status.registration.map { $0 ? "Registered" : "Incomplete" } ?? "Unknown"
         let session = status.health == .unavailable ? "Unavailable" : status.lifetime.rawValue
-        entries.append(Entry(id: id, date: date, registration: registration, session: session, receiptChanged: changed))
+        entries.append(Entry(id: id, date: date, registration: registration, session: session, receipt: receipt))
         if entries.count > Self.capacity { entries.removeFirst() }
     }
 }

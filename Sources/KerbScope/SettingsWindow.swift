@@ -247,7 +247,7 @@ private struct ManagementSettings: View {
                 Text(policy.invalid.map(\.rawValue).sorted().joined(separator: ", "))
                     .font(.callout.monospaced()).textSelection(.enabled)
             }
-            Text("Read-only diagnostics pause all switching and sample tickets every 15 seconds. Network restrictions apply to diagnostic checks. Update settings are separate.")
+            Text("Read-only diagnostics pause switching and renewal. Network restrictions apply to diagnostic checks and ticket renewal. Update settings are separate.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .padding(22)

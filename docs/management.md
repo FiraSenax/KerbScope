@@ -37,7 +37,7 @@ diagnostic session. Neither sample contains an organization name or a realm.
 | `ManagedPreferredRealm` | String | An exact DNS-style realm such as `CORP.EXAMPLE.COM`. KerbScope limits selection to this realm, disables new temporary selections and suspends any existing timer. No wildcard or suffix matching. |
 | `ManagedAutomaticSwitching` | Boolean | True requires a managed realm. A managed realm alone turns automation off. False disables automatic maintenance of the preferred realm. |
 | `ManagedCheckInterval` | Integer | 15–300 seconds outside diagnostics. By default the app selects 30 or 120 seconds. Diagnostic sessions always sample every 15 seconds. Ticket deadlines can trigger an earlier check. |
-| `ManagedAllowNetworkChecks` | Boolean | False disables optional DNS, clock and TLS diagnostics. True permits individual checks after a user action. Updates have separate settings. |
+| `ManagedAllowNetworkChecks` | Boolean | False blocks optional DNS, clock and TLS diagnostics and Kerberos ticket renewal. Updates have separate settings. |
 | `ManagedAllowExport` | Boolean | False disables text and JSON exports and CLI `--diagnose`. True allows a local export. No report is sent by the app. |
 
 Absent keys leave the user's choices in effect unless the table specifies a
@@ -45,6 +45,10 @@ dependency. An invalid supported value blocks switching, optional network
 checks and exports until corrected. **Management** lists the invalid keys.
 Unknown keys are ignored. These controls apply inside KerbScope. They cannot
 restrict Ticket Viewer, other clients, or system tools.
+
+**Renew Default Ticket…** respects `ManagedReadOnly`, `ManagedPreferredRealm`
+and `ManagedAllowNetworkChecks`. The user must confirm the renewal. Platform
+SSO token refresh is controlled by macOS and the identity provider.
 
 To test automatic switching, set `ManagedReadOnly` to false, add
 `ManagedPreferredRealm` with a real test realm and set
