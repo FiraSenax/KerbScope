@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Security
 
 /// A display-only snapshot. Never retain the diagnostic input in UI state, logs or reports.
 public struct PlatformSSOStatus: Sendable {
@@ -15,6 +16,16 @@ public struct PlatformSSOStatus: Sendable {
     public let configuration: [Field]
     public let session: [Field]
     public let keys: [Field]
+    /// Based on the configured extension. Never infer the provider from installed apps or a realm.
+    public private(set) var providerName: String?
+    public private(set) var requiresUserSignIn = false
+    fileprivate var registration: Bool?
+    fileprivate var received: Date?
+    fileprivate var lifetime: Lifetime = .unknown
+
+    fileprivate enum Lifetime: String, Sendable {
+        case current = "Within lifetime", expired = "Expired", unknown = "Expiry unknown"
+    }
 
     public static func read() -> Self {
         guard let output = try? KerberosCommand.platformState.run() else {
@@ -39,18 +50,29 @@ public struct PlatformSSOStatus: Sendable {
         }
         let registered = device?.registrationCompleted
         let state = user?.state == "POUserStateNormal (0)"
-        var fields = config
+        let provider = ExtensionEvidence([device, login, user].compactMap { $0 })
+        var fields = [Field("SSO extension", provider.description)] + config
         fields.append(Field("Device registration", registered.map { $0 ? "Completed" : "Incomplete" } ?? "Unknown"))
         fields.append(Field("User state", state ? "Normal" : "Unconfirmed"))
+        var methods = Set<String>()
         for (role, data) in [("Device", device), ("User", user)] {
             if let value = data?.loginType {
-                fields.append(Field(role + " sign-in", Configuration.methods[value] ?? "Unknown"))
+                let method = Configuration.methods[value] ?? "Unknown"
+                methods.insert(method)
+                fields.append(Field(role + " sign-in", method))
             }
+        }
+        if methods.contains("Smart card") {
+            fields.append(Field("Smart card", "Configured · presence unverified"))
         }
 
         let dates = SessionDates(report.tokens)
-        var session = [Field("SSO tokens", dates?.expiration.map { $0 <= now ? "Expired" : "Within lifetime" }
-                             ?? "Expiry unknown")]
+        let lifetime: Lifetime = dates?.expiration.map { expiry in
+            if let received = dates?.received, received > now || received >= expiry { return .unknown }
+            if let flag = dates?.expired, flag != (expiry <= now) { return .unknown }
+            return expiry <= now ? .expired : .current
+        } ?? .unknown
+        var session = [Field("SSO tokens", lifetime.rawValue)]
         for (label, date) in [("Received", dates?.received), ("Expires", dates?.expiration),
                               ("Last login", parseDate(user?.lastLoginDate))] {
             if let date { session.append(Field(label, display(date))) }
@@ -62,24 +84,59 @@ public struct PlatformSSOStatus: Sendable {
             session.append(Field("Kerberos imports reported", "\(imported) of \(imports.count) successful"))
             session.append(Field("Connection failures", "\(failures) reported"))
             session.append(Field("Exchanges required", "\(imports.filter { $0.exchangeRequired == true }.count) reported"))
+        } else {
+            session.append(Field("Kerberos imports", "No results reported"))
         }
+        let consistent = registered == true && state && methods.count <= 1 && !methods.contains("Unknown")
+            && !provider.conflicting
+        let exchangeFailed = failures > 0 || imports.contains { $0.exchangeRequired == true && $0.importSuccessful == false }
+        var needsSignIn = false
         let result: (Health, String)
         if registered == false || user?.registrationCompleted == false || login?.registrationCompleted == false
             || device == nil || user == nil || login == nil {
             result = (.attention, "Registration or configuration is incomplete. Check your device and user registration.")
         } else if let expiry = dates?.expiration, expiry <= now {
-            result = (.attention, "The reported SSO token lifetime has ended. Check your sign-in with macOS.")
-        } else if failures > 0 || imports.contains(where: { $0.exchangeRequired == true && $0.importSuccessful == false }) {
+            // A date or expired flag alone cannot trigger an alert.
+            needsSignIn = consistent && methods.count == 1 && !exchangeFailed && lifetime == .expired
+                && dates?.expired == true && dates?.received != nil
+            result = lifetime == .unknown
+                ? (.attention, "The session times disagree. Refresh the status and check the Mac’s clock.")
+                : (.attention, "The reported SSO token lifetime has ended. Check your sign-in with macOS.")
+        } else if exchangeFailed {
             result = (.attention, "Review the Kerberos exchange and check the available tickets in the menu.")
-        } else if registered == true && state, let dates, let expiry = dates.expiration,
-                  let received = dates.received, received <= now, now < expiry, dates.expired != true,
-                  device?.loginType == nil || user?.loginType == nil || device?.loginType == user?.loginType {
+        } else if consistent, lifetime == .current, dates?.received != nil {
             result = (.current, "Device registration is complete and the reported SSO session is current. Check each app separately.")
         } else {
             result = (.unknown, "macOS did not confirm a consistent registration and current SSO session.")
         }
         return Self(health: result.0, summary: result.1, configuration: fields, session: session,
-                    keys: report.keyDetails())
+                    keys: report.keyDetails(now: now), providerName: provider.name, requiresUserSignIn: needsSignIn,
+                    registration: registered, received: dates?.received, lifetime: lifetime)
+    }
+}
+
+/// A separate short history for the inspector. No full snapshots, provider identifiers, token
+/// timestamps, public key data or certificate metadata survive a subsequent refresh.
+public struct PlatformSSOHistory: Sendable {
+    public struct Entry: Identifiable, Sendable {
+        public let id: Int
+        public let date: Date
+        public let registration: String
+        public let session: String
+        public let receiptChanged: Bool
+    }
+
+    public static let capacity = 12
+    public private(set) var entries: [Entry] = []
+    public init() {}
+
+    public mutating func record(_ status: PlatformSSOStatus, after previous: PlatformSSOStatus?, at date: Date) {
+        let id = (entries.last?.id ?? 0) + 1
+        let changed = status.received != nil && previous?.received != nil && status.received != previous?.received
+        let registration = status.registration.map { $0 ? "Registered" : "Incomplete" } ?? "Unknown"
+        let session = status.health == .unavailable ? "Unavailable" : status.lifetime.rawValue
+        entries.append(Entry(id: id, date: date, registration: registration, session: session, receiptChanged: changed))
+        if entries.count > Self.capacity { entries.removeFirst() }
     }
 }
 
@@ -88,9 +145,13 @@ private func display(_ date: Date) -> String {
 }
 
 private func parseDate(_ text: String?) -> Date? {
+    // ISO8601DateFormatter normalizes some impossible dates and offsets. Keep these out of alerts.
     guard let text, text.utf8.count <= 40,
-          text.range(of: #"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$"#,
+          text.range(of: #"^[0-9]{4}-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?(Z|[+-]((0[0-9]|1[0-3]):[0-5][0-9]|14:00))\z"#,
                      options: .regularExpression) != nil else { return nil }
+    let parts = text.prefix(10).split(separator: "-")
+    let day = DateComponents(year: Int(parts[0]), month: Int(parts[1]), day: Int(parts[2]))
+    guard day.isValidDate(in: Calendar(identifier: .gregorian)) else { return nil }
     let formatter = ISO8601DateFormatter()
     if text.contains(".") { formatter.formatOptions.insert(.withFractionalSeconds) }
     return formatter.date(from: text)
@@ -105,6 +166,8 @@ private struct Configuration: Decodable {
         let importSuccessful, exchangeRequired, failedToConnect: Bool?
     }
     let registrationCompleted, sharedDeviceKeys: Bool?
+    let extensionIdentifier, teamIdentifier: String?
+    let deviceSigningCertificate: SigningCertificate?
     let loginType, state, lastLoginDate: String?
     let signingAlgorithm, encryptionAlgorithm, loginRequestEncryptionAlgorithm: String?
     let pendingSigningAlgorithm, pendingEncryptionAlgorithm: String?
@@ -121,6 +184,57 @@ private struct Configuration: Decodable {
     static let algorithms: Set<String> = ["ES256", "ES384", "ES512", "RS256", "RS384", "RS512",
                                            "ECDHE-A256GCM", "ECDHE-A192GCM", "ECDHE-A128GCM",
                                            "HPKE", "EdDSA", "ECDH-ES", "none"]
+}
+
+/// The extension ID indicates configuration, not the running app or a successful sign-in.
+private struct ExtensionEvidence {
+    // Extension and team identifiers from the vendors' macOS Platform SSO deployment guides.
+    private static let providers = [
+        "com.microsoft.CompanyPortalMac.ssoextension": ("Microsoft Entra", "UBF8T346G9"),
+        "com.okta.mobile.auth-service-extension": ("Okta Verify", "B7F62B65BN"),
+        "com.ws1.hub.mac.SSOExtension": ("Omnissa Workspace ONE", "S2ZMFGQM93")
+    ]
+    let name: String?
+    let conflicting: Bool
+    let description: String
+
+    init(_ configurations: [Configuration]) {
+        let extensions = Set(configurations.compactMap(\.extensionIdentifier))
+        let teams = Set(configurations.compactMap(\.teamIdentifier))
+        let provider = extensions.first.flatMap { Self.providers[$0] }
+        conflicting = extensions.count > 1 || teams.count > 1
+            || (provider != nil && !teams.isEmpty && teams.first != provider?.1)
+        name = conflicting ? nil : provider?.0
+        if conflicting { description = "Conflicting identifiers" }
+        else if let name { description = name }
+        else { description = extensions.isEmpty ? "Identifier not reported" : "Unrecognized identifier" }
+    }
+}
+
+/// Read only the validity end of an explicit public X.509 certificate. Avoid trust evaluation,
+/// keychain access, and retaining certificate bytes, names or serial numbers in the snapshot.
+private struct SigningCertificate: Decodable {
+    let expiration: Date?
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        guard let text = try? container.decode(String.self), text.utf8.count <= 32_768,
+              let data = Data(base64Encoded: text),
+              let certificate = SecCertificateCreateWithData(nil, data as CFData),
+              SecCertificateCopyData(certificate) as Data == data else {
+            expiration = nil
+            return
+        }
+        if #available(macOS 15, *) {
+            expiration = SecCertificateCopyNotValidAfterDate(certificate) as Date?
+        } else {
+            // Security.framework returns the validity OID as a CFAbsoluteTime on older Macs.
+            let oid = kSecOIDX509V1ValidityNotAfter
+            let fields = SecCertificateCopyValues(certificate, [oid] as CFArray, nil) as? [String: [String: Any]]
+            let seconds = fields?[oid as String]?[kSecPropertyKeyValue as String] as? TimeInterval
+            expiration = seconds.flatMap { $0.isFinite ? Date(timeIntervalSinceReferenceDate: $0) : nil }
+        }
+    }
 }
 
 private struct SessionDates {
@@ -187,9 +301,13 @@ private struct Report {
         tokens = sections.count == 4 ? sections[3] : []
     }
 
-    func keyDetails() -> [PlatformSSOStatus.Field] {
+    func keyDetails(now: Date) -> [PlatformSSOStatus.Field] {
         typealias Field = PlatformSSOStatus.Field
         var rows: [Field] = []
+        if let certificate = device?.deviceSigningCertificate {
+            let expiry = certificate.expiration.map { ($0 <= now ? "Expired · " : "Expires · ") + display($0) }
+            rows.append(Field("Device signing certificate", expiry ?? "Expiry unavailable"))
+        }
         if let shared = device?.sharedDeviceKeys {
             rows.append(Field("Shared device keys", shared ? "Enabled" : "Disabled"))
         }

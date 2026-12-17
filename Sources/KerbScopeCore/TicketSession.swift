@@ -6,12 +6,14 @@ public struct TicketSession: Sendable, Equatable {
     public var automatic: Bool
     public var temporary: TemporarySwitch?
     public var readOnly: Bool
+    private let management: ManagedPolicy?
 
     public init(preferred: String? = nil, automatic: Bool = false,
-                temporary: TemporarySwitch? = nil, readOnly: Bool = false) {
-        self.preferred = preferred
-        self.automatic = automatic
-        self.temporary = temporary
+                temporary: TemporarySwitch? = nil, readOnly: Bool = false, management: ManagedPolicy? = nil) {
+        self.management = management
+        self.preferred = management?.preferredRealm ?? preferred
+        self.automatic = management?.automatic ?? automatic
+        self.temporary = management?.preferredRealm == nil ? temporary : nil
         self.readOnly = readOnly
     }
 
@@ -54,6 +56,10 @@ public struct TicketSession: Sendable, Equatable {
             result.before = tickets
             result.current = tickets
             if request == .observe { return result }
+            if management?.readOnly == true {
+                if request != .maintain { result.issue = .kerberos(.managed) }
+                return result
+            }
             if readOnly {
                 if request != .maintain { result.issue = .readOnly }
                 return result
@@ -66,6 +72,8 @@ public struct TicketSession: Sendable, Equatable {
             case .launch:
                 target = try launchTarget(in: tickets, at: date)
             case let .select(selected, minutes):
+                guard management?.permitsSelection(in: selected.realm) != false,
+                      minutes == nil || management?.preferredRealm == nil else { throw KerberosError.managed }
                 guard let fresh = tickets.first(where: {
                     $0.cacheName == selected.cacheName && $0.rawPrincipal == selected.rawPrincipal && $0.isValid(at: date)
                 }) else { throw Issue.unavailable }
@@ -78,7 +86,7 @@ public struct TicketSession: Sendable, Equatable {
                         previous: previous)
                 } else {
                     next.temporary = nil
-                    next.preferred = fresh.realm
+                    next.preferred = management?.preferredRealm ?? fresh.realm
                 }
                 target = fresh.isDefault ? nil : fresh
             case .maintain, .endTemporary:
@@ -108,6 +116,7 @@ public struct TicketSession: Sendable, Equatable {
             }
 
             if let target {
+                guard management?.permitsSelection(in: target.realm) != false else { throw KerberosError.managed }
                 result.attempted = true
                 result.current = nil
                 try setDefault(target)

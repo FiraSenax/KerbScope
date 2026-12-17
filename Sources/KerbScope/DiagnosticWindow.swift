@@ -5,7 +5,9 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class DiagnosticWindow: NSWindow {
+    private let model: DiagnosticModel
     init(model: DiagnosticModel, capture: @escaping () -> Void, resume: @escaping () -> Void) {
+        self.model = model
         let view = DiagnosticsView(model: model, capture: capture, resume: resume)
         let host = NSHostingView(rootView: view)
         host.sizingOptions = []
@@ -25,6 +27,11 @@ final class DiagnosticWindow: NSWindow {
         makeKeyAndOrderFront(nil)
     }
 
+    override func close() {
+        model.sheet = nil
+        super.close()
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
            event.charactersIgnoringModifiers == "w" {
@@ -36,7 +43,7 @@ final class DiagnosticWindow: NSWindow {
 }
 
 private enum DiagnosticTab: String, CaseIterable {
-    case health = "Health", timeline = "Timeline", compare = "Compare", assistant = "Assistant"
+    case health = "Health", timeline = "Timeline", incidents = "Incidents", compare = "Compare", assistant = "Assistant"
 }
 
 private enum EventFilter: String, CaseIterable {
@@ -82,6 +89,7 @@ struct DiagnosticsView: View {
             switch tab {
             case .health: page { health }
             case .timeline: timeline
+            case .incidents: page { IncidentView(timeline: model.timeline) }
             case .compare: page { comparison }
             case .assistant: page { assistant }
             }
@@ -91,6 +99,14 @@ struct DiagnosticsView: View {
         }
         .alert("The report could not be saved.", isPresented: $exportFailed) {
             Button("OK", role: .cancel) {}
+        }
+        .sheet(item: $model.sheet) { sheet in
+            switch sheet {
+            case .endpoint:
+                EndpointView(canCheck: { ManagedPolicy.current.allowsNetwork && model.policy().readOnly })
+            case .support:
+                SupportPreview(timeline: model.timeline, canSave: { ManagedPolicy.current.allowsExport })
+            }
         }
     }
 
@@ -108,7 +124,8 @@ struct DiagnosticsView: View {
                 .foregroundStyle(.teal).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text("Read-only diagnostics").font(.title2.bold())
-                Text("Closing this window keeps switching paused.")
+                Text(model.managed.readOnly ? "Your organization requires read-only mode."
+                     : "Closing this window keeps switching paused.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
@@ -120,7 +137,8 @@ struct DiagnosticsView: View {
                 }
             }
             .help("Mark the current time and capture the ticket state.")
-            Button("Resume Switching…", action: resume).disabled(model.busy || model.checking)
+            Button(model.managed.readOnly ? "End Diagnostics…" : "Resume Switching…", action: resume)
+                .disabled(model.busy || model.checking || model.sheetOpen)
         }
     }
 
@@ -183,6 +201,10 @@ struct DiagnosticsView: View {
     }
 
     @ViewBuilder private var health: some View {
+        if !model.managed.allowsNetwork {
+            Label("Your organization has disabled network checks.", systemImage: "lock")
+                .font(.callout).foregroundStyle(.secondary)
+        }
         if let result = model.health {
             GroupBox {
                 VStack(spacing: 0) {
@@ -193,8 +215,14 @@ struct DiagnosticsView: View {
                 }
                 .padding(.horizontal, 6)
             }
-            Text("Optional checks expire after five minutes, a network change or wake.")
-                .font(.callout).foregroundStyle(.secondary)
+            HStack {
+                Text("Optional checks expire after five minutes, a network change or wake.")
+                    .font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                Button("Check TLS…") { model.sheet = .endpoint }
+                    .disabled(!model.managed.allowsNetwork || model.checking)
+                    .help("Review a server name before connecting to port 443.")
+            }
         } else {
             hint("Capture a ticket snapshot to see health and optional checks.", symbol: "waveform.path.ecg")
         }
@@ -211,7 +239,7 @@ struct DiagnosticsView: View {
                 if !row.advice.isEmpty { Text(row.advice).font(.callout).foregroundStyle(.secondary) }
                 switch row.kind {
                 case .dns:
-                    Text(model.dnsAvailable
+                    Text(!model.managed.allowsNetwork ? "Disabled by management." : model.dnsAvailable
                          ? "Sends two Kerberos SRV queries for your preferred realm to system DNS."
                          : "Requires a preferred DNS realm.")
                         .font(.callout)
@@ -239,6 +267,7 @@ struct DiagnosticsView: View {
                     .help("Sends your preferred realm to system DNS. Names ending in .local may use multicast DNS.")
             case .clock:
                 check("Check clock", date: model.lastClock, action: model.checkClock)
+                    .disabled(!model.managed.allowsNetwork)
             case .kerberos, .clients:
                 EmptyView()
             }
@@ -390,7 +419,8 @@ struct DiagnosticsView: View {
                 } else {
                     Text("Up to \(DiagnosticTimeline.capacity) events in memory").fontWeight(.medium)
                 }
-                Text("Reports exclude account, realm and app names.").font(.callout).foregroundStyle(.secondary)
+                Text(model.managed.allowsExport ? "Reports exclude account, realm and app names."
+                     : "Exports disabled by management.").font(.callout).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
             Button("Clear…") { confirmClear = true }
@@ -401,8 +431,12 @@ struct DiagnosticsView: View {
                     Text("This clears the timeline, optional checks and saved reference. Switching stays paused.")
                 }
             Button("Capture", action: capture).keyboardShortcut("r").disabled(model.busy)
-            Button("Export Report…") { export(model.timeline.supportReport) }
-                .disabled(model.timeline.entries.isEmpty).buttonStyle(.borderedProminent)
+            Menu("Export") {
+                Button("Review Support Bundle…") { model.sheet = .support }
+                Button("Export Report…") { export(model.timeline.supportReport) }
+            }
+            .fixedSize()
+            .disabled(model.timeline.entries.isEmpty || !model.managed.allowsExport)
         }
         .padding(.horizontal, 20).padding(.vertical, 12)
     }
@@ -412,11 +446,13 @@ struct DiagnosticsView: View {
     }
 
     private func export(_ report: String) {
+        guard ManagedPolicy.current.allowsExport else { exportFailed = true; return }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "KerbScope-diagnostics.txt"
         panel.allowedContentTypes = [.plainText]
         panel.message = "Account, realm, cache and application names are excluded."
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard ManagedPolicy.current.allowsExport else { exportFailed = true; return }
         do { try (report + "\n").write(to: url, atomically: true, encoding: .utf8) }
         catch { exportFailed = true }
     }

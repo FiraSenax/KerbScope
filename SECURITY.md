@@ -53,18 +53,34 @@ Changing the default can affect other apps in the same macOS session.
 Use read-only diagnostics when investigating. The timeline stays in memory.
 Review any exported report before sharing it, since event timing and counts
 can still reveal activity.
+The optional JSON support bundle contains only the current read-only session
+and incident comparisons. It is plaintext. Review the frozen preview before
+saving to an approved location. The app creates a new file with owner-only
+permissions on filesystems that support them. It never uploads the file.
 
 Diagnostics never run network probes automatically. **Check DNS** discloses
 the preferred realm to the system resolver, possibly over multicast DNS
 for local names. **Check clock** sends an HTTPS HEAD request to www.apple.com.
-Results are hints and do not authenticate a domain controller. Optional test
-outcomes and comparisons stay in memory and are excluded from exports.
+**Check TLS** sends a user-entered host name to the system resolver and
+opens a TLS connection on TCP port 443. The server sees a connection and
+the TLS server name. macOS can contact certificate services. KerbScope
+sends no HTTP request or client identity during this check. Results are
+hints and cannot authenticate a domain controller. Optional test outcomes
+and saved reference snapshots stay in memory and are excluded from exports.
 The global problem marker registers one shortcut in read-only mode and
 does not record keystrokes.
 
 The **Platform SSO Status** window is separate from ticket diagnostics.
 Opening it leaves automatic ticket switching unchanged. Check the displayed
 configuration and session details before sharing a screenshot.
+The inspector keeps up to 12 readings until closed. The separate optional
+expiry alert checks local macOS status every five minutes, at launch, on
+wake and session activation. It retains only the alert decision between checks.
+
+[Managed preferences](docs/management.md) can restrict ticket changes,
+network diagnostics and exports in KerbScope. Other applications and
+system tools remain independent. Managed read-only mode does not suspend
+security updates. A user-initiated diagnostics session temporarily does.
 
 Update checks contact GitHub and its download infrastructure over HTTPS.
 These services can observe the network address, request time and requested

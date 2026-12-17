@@ -14,7 +14,7 @@ import Testing
 
     @Test func independentPreferencesPreserveTheExpirySetting() {
         let all = NotificationKind.allCases
-        #expect(all.count == 6)
+        #expect(all.count == 7)
         #expect(Set(all.map(\.preferenceKey)).count == all.count)
         #expect(Set(all.map(\.identifier)).count == all.count)
         #expect(NotificationKind.expiry.preferenceKey == "expiryNotifications")
@@ -24,6 +24,19 @@ import Testing
             #expect(!kind.title.isEmpty && !kind.body.isEmpty)
             #expect(!kind.identifier.hasPrefix("expiry."))
         }
+    }
+
+    @Test func signInRequiresEvidenceAndRearmsOnlyAfterConfirmedRecovery() {
+        var alerts = PlatformAlerts()
+        for state: PlatformSSOStatus.Health in [.unknown, .unavailable, .unconfigured, .current] {
+            #expect(alerts.observe(health: state, requiresSignIn: true) == nil)
+        }
+        #expect(alerts.observe(health: .attention, requiresSignIn: false) == nil)
+        #expect(alerts.observe(health: .attention, requiresSignIn: true) == .platformSignIn)
+        #expect(alerts.observe(health: .unknown, requiresSignIn: false) == nil)
+        #expect(alerts.observe(health: .attention, requiresSignIn: true) == nil)
+        #expect(alerts.observe(health: .current, requiresSignIn: false) == nil)
+        #expect(alerts.observe(health: .attention, requiresSignIn: true) == .platformSignIn)
     }
 
     @Test func firstObservationAndRepeatedChecksAreQuiet() {

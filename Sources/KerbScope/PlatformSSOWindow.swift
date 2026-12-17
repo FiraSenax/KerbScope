@@ -49,21 +49,29 @@ final class PlatformSSOWindow: NSWindow {
 private final class PlatformSSOModel: ObservableObject {
     @Published private(set) var snapshot: (status: PlatformSSOStatus, date: Date)?
     @Published private(set) var reading = false
-    private var open = false
+    @Published private(set) var history = PlatformSSOHistory()
+    private var request: Task<Void, Never>?
 
     func refresh() {
-        open = true
         guard !reading else { return }
         reading = true
-        Task {
+        request = Task {
             let status = await Task.detached(priority: .userInitiated) { PlatformSSOStatus.read() }.value
+            // A previous read might finish after close and reopen.
+            guard !Task.isCancelled else { return }
+            let date = Date()
+            history.record(status, after: snapshot?.status, at: date)
+            snapshot = (status, date)
             reading = false
-            if open { snapshot = (status, Date()) }
+            request = nil
         }
     }
 
     func clear() {
-        open = false
+        request?.cancel()
+        request = nil
+        reading = false
+        history = PlatformSSOHistory()
         snapshot = nil
     }
 }
@@ -99,6 +107,7 @@ private struct PlatformSSOView: View {
                     if let status = model.snapshot?.status {
                         VStack(alignment: .leading, spacing: 16) {
                             summary(status)
+                            history
                             section("Configuration", symbol: "slider.horizontal.3", fields: status.configuration)
                             section("Session", symbol: "clock", fields: status.session)
                             section("Keys", symbol: "key", fields: status.keys)
@@ -114,13 +123,45 @@ private struct PlatformSSOView: View {
             Divider()
             VStack(alignment: .leading, spacing: 5) {
                 Label("Review your registration in System Settings → Users & Groups.", systemImage: "gearshape")
-                Label("Read-only on this Mac. KerbScope does not save or share this status.", systemImage: "lock")
+                Label("Closing this window clears its status and history.", systemImage: "lock")
             }
             .font(.callout).foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 20).padding(.vertical, 12)
         }
         .textSelection(.disabled)
+    }
+
+    private var history: some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Last \(PlatformSSOHistory.capacity) checks in this window. A new receipt time can reflect token renewal.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                ForEach(model.history.entries.reversed()) { entry in
+                    Divider()
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        Text(entry.date.formatted(date: .abbreviated, time: .standard))
+                            .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                        VStack(alignment: .trailing, spacing: 3) {
+                            Text("Device · \(entry.registration)")
+                            Text("Tokens · \(entry.session)")
+                            if entry.receiptChanged {
+                                Label("Receipt time changed", systemImage: "arrow.triangle.2.circlepath")
+                                    .font(.callout).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .padding(.top, 6)
+        } label: {
+            Label("Registration and session history (\(model.history.entries.count))",
+                  systemImage: "clock.arrow.circlepath").font(.headline)
+        }
     }
 
     private func summary(_ status: PlatformSSOStatus) -> some View {

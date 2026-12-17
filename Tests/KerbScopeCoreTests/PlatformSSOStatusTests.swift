@@ -78,6 +78,114 @@ import Testing
         }
     }
 
+    private func configured(_ members: String) -> String {
+        fixture.replacingOccurrences(of: #""sharedDeviceKeys": true"#, with: members)
+    }
+
+    @Test func recognizesOnlyExactConfiguredExtensionsAndMatchingTeams() {
+        for (identifier, team, expected) in [
+            ("com.microsoft.CompanyPortalMac.ssoextension", "UBF8T346G9", "Microsoft Entra"),
+            ("com.okta.mobile.auth-service-extension", "B7F62B65BN", "Okta Verify"),
+            ("com.ws1.hub.mac.SSOExtension", "S2ZMFGQM93", "Omnissa Workspace ONE")
+        ] {
+            let member = #""extensionIdentifier": "\#(identifier)""#
+            for fields in [member, member + #", "teamIdentifier": "\#(team)""#] {
+                let result = status(configured(fields))
+                #expect(result.providerName == expected)
+                #expect(result.configuration.contains { $0.label == "SSO extension" && $0.value == expected })
+            }
+            let mismatch = status(configured(member + #", "teamIdentifier": "unknown-team""#))
+            #expect(mismatch.providerName == nil)
+            #expect(mismatch.health == .unknown)
+            #expect(!String(reflecting: mismatch).contains("unknown-team"))
+            #expect(status(configured(#""extensionIdentifier": "\#(identifier).extra""#)).providerName == nil)
+            #expect(status(configured(#""accountDisplayName": "\#(identifier)""#)).providerName == nil)
+        }
+        let conflict = configured(#""extensionIdentifier":"com.ws1.hub.mac.SSOExtension""#)
+            .replacingOccurrences(of: #""state":"#, with: #""extensionIdentifier":"com.okta.mobile.auth-service-extension","state":"#)
+        #expect(status(conflict).providerName == nil)
+        #expect(status(conflict).health == .unknown)
+        let unknown = status(configured(#""extensionIdentifier":"private-extension""#))
+        #expect(unknown.providerName == nil)
+        #expect(unknown.health == .current)
+        #expect(!String(reflecting: unknown).contains("private-extension"))
+        #expect(status(fixture).providerName == nil)
+    }
+
+    @Test func promptsOnlyOnConsistentExplicitExpiry() {
+        let expired = fixture.replacingOccurrences(of: "2026-01-02", with: "2025-12-31")
+            .replacingOccurrences(of: "(Not Expired)", with: "(Expired)")
+        #expect(status(expired).requiresUserSignIn)
+        #expect(!status(fixture).requiresUserSignIn)
+        #expect(!status(empty).requiresUserSignIn)
+        for (original, change) in [
+            ("(Expired)", ""), ("(Expired)", "(Not Expired)"), ("2025-12-31", "2026-01-02"),
+            ("2025-12-29", "2025-12-31"), ("2025-12-29T01:51:40Z", "invalid"),
+            ("2025-12-29", "2025-11-31"), ("2025-12-29T01:51:40Z", "2025-12-29T01:51:40+90:00"),
+            (#""loginType":"#, #""unknown":"#),
+            (#""registrationCompleted": true"#, #""registrationCompleted": false"#),
+            (#""registrationCompleted": true"#, #""registrationCompleted": null"#),
+            ("POUserStateNormal (0)", "missing"), ("POLoginTypeUserSecureEnclaveKey (2)", "unknown"),
+            (#""failedToConnect":false"#, #""failedToConnect":true"#),
+            (#""sharedDeviceKeys": true"#, #""extensionIdentifier":"com.ws1.hub.mac.SSOExtension","teamIdentifier":"other""#)
+        ] {
+            #expect(!status(expired.replacingOccurrences(of: original, with: change)).requiresUserSignIn)
+        }
+    }
+
+    @Test func historyRetainsOnlyBoundedDeviceAndTokenObservations() {
+        let initial = status(fixture)
+        let next = status(fixture.replacingOccurrences(of: "2025-12-29", with: "2025-12-30"))
+        var history = PlatformSSOHistory()
+        history.record(initial, after: nil, at: now)
+        history.record(next, after: initial, at: now.addingTimeInterval(1))
+        #expect(history.entries.map(\.receiptChanged) == [false, true])
+        #expect(history.entries.last?.registration == "Registered")
+        #expect(history.entries.last?.session == "Within lifetime")
+        for index in 0..<PlatformSSOHistory.capacity {
+            history.record(next, after: next, at: now.addingTimeInterval(Double(index + 2)))
+        }
+        #expect(history.entries.count == PlatformSSOHistory.capacity)
+        #expect(history.entries.first?.id == 3)
+        #expect(history.entries.allSatisfy { !$0.receiptChanged })
+        let text = String(reflecting: history)
+        for field in ["2025-12", "private-fixture", "ES256", "ECDHE-A256GCM", "Secure Enclave"] {
+            #expect(!text.contains(field))
+        }
+        history.record(status(empty), after: next, at: now)
+        #expect(history.entries.last?.registration == "Unknown")
+        #expect(history.entries.last?.receiptChanged == false)
+    }
+
+    @Test func smartCardAndSigningCertificateAreDisplayOnly() {
+        // Synthetic self-signed X.509 certificate with an expiration of 2026-12-30 23:55:30 UTC.
+        let der = """
+        MIIBOjCB4aADAgECAgEBMAoGCCqGSM49BAMCMCcxJTAjBgNVBAMMHGludGVybmFsLWNlcnRpZmljYX
+        RlLmludmFsaWQwHhcNMjYxMjE2MjM1NTMwWhcNMjYxMjMwMjM1NTMwWjAnMSUwIwYDVQQDDBxpbnRl
+        cm5hbC1jZXJ0aWZpY2F0ZS5pbnZhbGlkMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAENpj4SKDXLj
+        FJihPBT4RmFSbjAJ4rsHaxsU2Mco3056jObvv1aj0vXyhs1vLRUoIs4i+A2bfeYOUpkJgP8okFczAK
+        BggqhkjOPQQDAgNIADBFAiA+qJ3XkSEZRkkcchMR6XkwwknjD7eKejjQ4bji1TWAzAIhAMWcCR1UHg
+        /K3y3kpastzK7ucV+PAkMqy7qvyP8GL+E6
+        """.replacingOccurrences(of: "\n", with: "")
+        let input = configured(#""deviceSigningCertificate":"\#(der)""#)
+            .replacingOccurrences(of: "POLoginTypeUserSecureEnclaveKey (2)", with: "POLoginTypeSmartCard (3)")
+        let report = status(input)
+        #expect(report.configuration.contains { $0.label == "Smart card" && $0.value.contains("presence unverified") })
+        let expiration = Date(timeIntervalSinceReferenceDate: 820367730)
+        let text = expiration.formatted(date: .abbreviated, time: .standard)
+        #expect(report.keys.contains { $0.label == "Device signing certificate" && $0.value == "Expires · " + text })
+        let later = PlatformSSOStatus.parse(input, now: expiration.addingTimeInterval(1))
+        #expect(later.keys.contains { $0.value == "Expired · " + text })
+        #expect(!String(reflecting: report).contains(der))
+        #expect(!String(reflecting: report).contains("internal-certificate.invalid"))
+        #expect(report.keys.last?.value == "No supported public key reported")
+        let unknown = status(configured(#""deviceSigningCertificate":"private-fixture""#))
+        #expect(unknown.keys.contains { $0.value == "Expiry unavailable" })
+        #expect(!String(reflecting: unknown).contains("private-fixture"))
+        let unrelated = status(configured(#""_deviceSigningKeyData":"\#(der)""#))
+        #expect(!unrelated.keys.contains { $0.label == "Device signing certificate" })
+    }
+
     @Test func opaqueOrPrivateDataNeverBecomesKeyOrDiagnosticText() {
         let generated = P256.Signing.PrivateKey()
         let privateData = generated.derRepresentation.base64EncodedString()

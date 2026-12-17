@@ -2,7 +2,7 @@ import Foundation
 
 /// No credential, cache name or command output is part of a notification.
 public enum NotificationKind: String, CaseIterable, Sendable {
-    case expiry, preferredSwitch, entraDefault, automaticFailure, temporaryEnded, launchBlocked
+    case expiry, preferredSwitch, entraDefault, automaticFailure, temporaryEnded, launchBlocked, platformSignIn
 
     public var preferenceKey: String {
         // Keep the existing opt-in when upgrading from the single-client launcher.
@@ -20,6 +20,7 @@ public enum NotificationKind: String, CaseIterable, Sendable {
         case .automaticFailure: return "Automatic switch failed"
         case .temporaryEnded: return "Temporary switch ended"
         case .launchBlocked: return "Application launch blocked"
+        case .platformSignIn: return "Platform SSO session expired"
         }
     }
 
@@ -31,7 +32,21 @@ public enum NotificationKind: String, CaseIterable, Sendable {
         case .automaticFailure: return "KerbScope could not confirm the requested default. Check Switching Status."
         case .temporaryEnded: return "The temporary selection has ended. Check your current ticket in KerbScope."
         case .launchBlocked: return "Check the application and ticket selection in KerbScope."
+        case .platformSignIn: return "Check Platform SSO Status in KerbScope. Sign in if macOS asks."
         }
+    }
+}
+
+/// One local alert per confirmed incident. An unreadable or ambiguous sample is not recovery.
+public struct PlatformAlerts: Sendable {
+    private var notified = false
+    public init() {}
+
+    public mutating func observe(health: PlatformSSOStatus.Health, requiresSignIn: Bool) -> NotificationKind? {
+        if health == .current { notified = false }
+        guard health == .attention, requiresSignIn, !notified else { return nil }
+        notified = true
+        return .platformSignIn
     }
 }
 

@@ -5,6 +5,9 @@
 The menu bar icon shows three dog heads. A slash means there are no tickets.
 An exclamation mark can indicate a failed check or an ambiguous selection.
 Open the menu and look at **Switching Status** for details.
+Choose **About KerbScope** for the version, developer and GitHub project.
+On a managed Mac, check **Settings… → Management** for restrictions.
+See the [deployment guide](management.md) for Jamf Pro and Intune examples.
 
 ## Why the default matters
 
@@ -33,17 +36,26 @@ read-only diagnostics.
   token receipt and expiry times and reported Kerberos import results.
   **Current** describes the observed SSO session. Confirm the default
   ticket in the menu and the actual sign-in in the affected application.
+- **SSO extension** identifies Microsoft Entra, Okta Verify or Omnissa
+  Workspace ONE when the reported extension identifier matches. Conflicting
+  identifiers, missing information and unrecognized extensions are labeled.
+  The extension name indicates configuration. It cannot prove a successful login.
+- Expand the history to compare up to 12 manual readings of registration,
+  session lifetime and changes in token receipt time. A new receipt can be
+  a routine renewal. Closing the window clears the history and current snapshot.
 - **Keys** shows available key fields, algorithms, shared key setting and
   change dates. Explicit public NIST P-256, P-384 and P-521 keys in canonical
   SubjectPublicKeyInfo format can show the public bytes and SHA-256 fingerprint.
   Many Macs report only opaque references. KerbScope never treats these as
   public keys or accesses private key material.
+- A reported public X.509 device signing certificate can show its expiry.
+  This local date lookup does not evaluate trust. A configured smart card
+  sign-in method says nothing about whether a card is inserted.
 - This view uses the diagnostic output of `/usr/bin/app-sso platform -s`.
   The format can change. If details are missing, check **System Settings →
   Users & Groups** and your [Platform SSO deployment](https://support.apple.com/guide/deployment/dep7bbb05313/web).
   No configuration reported can also mean registration is incomplete.
-  The window discards the snapshot on close. It stays out of diagnostic
-  reports and notifications.
+  The inspector keeps these details out of exports and notifications.
 
 ## Investigate a hybrid Mac
 
@@ -51,6 +63,8 @@ read-only diagnostics.
 application-triggered changes in KerbScope. **Closing the window keeps the
 pause in effect**, including on the next launch. Use **Resume Switching…**
 to reapply your preferences and any pending temporary return.
+If management blocks switching, choose **End Diagnostics…** to leave the
+session and resume update checks. The management restriction stays active.
 
 <img src="diagnostics.png" width="720" alt="Example with simulated data. Both tickets are valid, but Entra is the default instead of the preferred realm.">
 
@@ -75,6 +89,25 @@ to reapply your preferences and any pending temporary return.
 5. In **Assistant**, select the symptom, such as **After wake** or **SAP GUI
    or SLC**. The steps use the local observations and never perform a repair.
 
+### Compare an incident
+
+Open **Incidents** during a read-only session. Select **Follow latest** or
+choose an event. KerbScope tracks the last 12 comparisons in the current
+session, within the 80-event timeline. It compares the last ticket reading
+before a VPN, network, wake or session activation signal with the first
+reading after it and a follow-up around ten seconds later. New signals
+can supersede a pending follow-up.
+
+The first **Mark Problem** within two minutes adds a reading to that event.
+Further markers start new comparisons. Each reading needs a measurement
+within 45 seconds of its own event or marker. Missing and stale observations
+are shown as gaps. Counts are valid tickets divided by total tickets.
+For example, the default can change from Preferred to Entra while a
+preferred ticket remains valid. Check which identity the client actually
+used before attributing the failure to the change.
+
+<img src="incidents.png" width="720" alt="Simulated VPN change with a preferred ticket still valid after Entra becomes the default.">
+
 ### Optional checks
 
 Each check runs only when requested. A network or session change, wake,
@@ -95,6 +128,12 @@ results. The separate Platform SSO window offers more detail.
   of at least five minutes beyond uncertainty gets a stronger warning.
   The domain controller's time and policy may differ. The app never changes
   the system clock.
+- **Check TLS…** accepts one authorized DNS name. **Check Host** looks it
+  up and attempts a TLS connection on TCP port 443 with macOS trust checks
+  and an eight-second timeout. A trusted connection can show the server
+  certificate validity dates. No HTTP request, login or client certificate
+  is sent by KerbScope. System certificate checks may contact other services.
+  The result stays in the sheet and cannot confirm the application's SSO flow.
 
 ### Reading and sharing observations
 
@@ -112,12 +151,17 @@ results. The separate Platform SSO window offers more detail.
 - Read-only mode checks every 15 seconds. Short changes can be missed.
   Notifications from the macOS dynamic store vary by VPN provider. A
   follow-up check runs about ten seconds after an environment event.
-- **Export Report…** saves counts, categories, mode, relative times and
+- **Export → Export Report…** saves counts, categories, mode, relative times and
   the number of recognized running clients to a text file you choose.
   Account names, realm names, application names, cache IDs, paths, network
   addresses and raw command errors are excluded. Review it before sharing.
   The report records when an optional check ran and omits its results.
   The last 80 events stay in memory. **Clear…** discards this history.
+- **Export → Review Support Bundle…** freezes the current read-only session,
+  including incident comparisons, a summary and a suggested next step.
+  Review the entire JSON document before saving. Version 1 uses relative
+  offsets and ticket categories. The file is unencrypted and saved locally
+  under a new name. Share it through an approved channel only.
 
 Opening the menu displays the last completed observation. **Check Again** is
 a fresh read. Other software can still change the default. For the earliest
@@ -226,6 +270,7 @@ Settings** to allow notifications for KerbScope.
 | Automatic switch failed | Once per problem, including a missing, expired or ambiguous target or a switch that could not be verified. Recovery resets the alert. |
 | Temporary switch ended | When a temporary selection ends, including early returns. The previous ticket may be unavailable. |
 | Application launch blocked | When an application or ticket check fails, or macOS cannot open the app. Cancelling the app picker or the running-client warning stays silent. |
+| Platform SSO session expired | After a consistent local report confirms expiry. Checks run on opt-in, at launch, on wake and session activation, and every five minutes. A confirmed recovery re-arms the alert. |
 
 Alerts are local and omit account names, realm names, cache identifiers
 and command output. Event alerts require KerbScope to be running. The launch alert keeps your previous notification setting for SAP GUI.

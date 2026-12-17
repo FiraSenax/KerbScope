@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let defaults = UserDefaults.standard
     private var statusItem: NSStatusItem!
     private var timer: Timer?
+    private var followUp: Task<Void, Never>?
     private var pending: [ObservationSource] = []
     private var network: NetworkChanges?
     private var credentials: [Credential]?
@@ -47,14 +48,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         set { defaults.set(newValue, forKey: Self.readOnlyKey) }
     }
 
-    private var canSwitch: Bool { !diagnostics.busy && !readOnly && !updates.relaunching }
+    private var canSwitch: Bool { !diagnostics.busy && !readOnly && !ManagedPolicy.current.readOnly && !updates.relaunching }
 
     private var session: TicketSession {
-        TicketSession(preferred: preferredRealm, automatic: autoSwitch, temporary: temporary, readOnly: readOnly)
+        TicketSession(preferred: defaults.string(forKey: Pref.preferredRealm),
+                      automatic: defaults.bool(forKey: Pref.autoSwitch),
+                      temporary: temporary, readOnly: readOnly, management: .current)
     }
 
     private var temporary: TemporarySwitch? {
         get {
+            guard ManagedPolicy.current.preferredRealm == nil else { return nil }
             guard let data = defaults.data(forKey: Pref.temporary) else { return nil }
             return try? JSONDecoder().decode(TemporarySwitch.self, from: data)
         }
@@ -68,13 +72,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private var preferredRealm: String? {
-        get { defaults.string(forKey: Pref.preferredRealm) }
-        set { defaults.set(newValue, forKey: Pref.preferredRealm) }
+        get { ManagedPolicy.current.preferredRealm ?? defaults.string(forKey: Pref.preferredRealm) }
+        set {
+            guard ManagedPolicy.current.preferredRealm == nil else { return }
+            defaults.set(newValue, forKey: Pref.preferredRealm)
+        }
     }
 
     private var autoSwitch: Bool {
-        get { defaults.bool(forKey: Pref.autoSwitch) }
-        set { defaults.set(newValue, forKey: Pref.autoSwitch) }
+        get { ManagedPolicy.current.automatic ?? defaults.bool(forKey: Pref.autoSwitch) }
+        set {
+            guard ManagedPolicy.current.automatic == nil else { return }
+            defaults.set(newValue, forKey: Pref.autoSwitch)
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -82,6 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         diagnostics.policy = { [weak self] in self?.session ?? TicketSession() }
         diagnostics.capture = { [weak self] in self?.request(.observe, source: .check) }
         if readOnly { diagnostics.hotKeyActive = shortcut.enable() }
+        notifications.monitorPlatformSSO()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         let menu = NSMenu()
         menu.delegate = self
@@ -106,11 +117,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Observations and explicit changes
 
     func applicationWillTerminate(_ notification: Notification) {
+        cancelFollowUp()
+        notifications.monitorPlatformSSO(suspended: true)
         shortcut.disable()
         diagnostics.invalidateChecks()
     }
 
     @objc private func sessionEnding(_ note: Notification) {
+        cancelFollowUp()
+        notifications.monitorPlatformSSO(suspended: true)
         diagnostics.invalidateChecks()
         let event: DiagnosticTimeline.Event = note.name == NSWorkspace.willSleepNotification ? .sleep : .inactive
         diagnostics.timeline.note(event, session: session, at: Date(), running: diagnostics.clients.count)
@@ -120,7 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         timer?.invalidate()
         let current = temporary
         let monitoring = notifications.isEnabled(.expiry) || notifications.isEnabled(.entraDefault)
-        let interval: TimeInterval = readOnly ? 15 : (autoSwitch || current != nil || monitoring ? 30 : 120)
+        let interval = ManagedPolicy.current.pollInterval(paused: readOnly, active: autoSwitch || current != nil || monitoring)
         let remaining = readOnly ? interval : current?.expiresAt.timeIntervalSinceNow ?? interval
         let next = Timer(timeInterval: remaining > 0 ? min(interval, remaining) : interval,
                          repeats: false) { [weak self] _ in
@@ -131,6 +146,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func systemChanged(_ note: Notification) {
+        notifications.monitorPlatformSSO()
         environmentChanged(note.name == NSWorkspace.didWakeNotification ? .wake : .unlock)
     }
 
@@ -141,13 +157,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         request(.observe, source: started ? .clientStart : .clientEnd)
     }
 
+    private func cancelFollowUp() {
+        followUp?.cancel()
+        followUp = nil
+        pending.removeAll { $0 == .followUp }
+    }
+
     private func environmentChanged(_ source: ObservationSource) {
+        cancelFollowUp()
+        diagnostics.timeline.noteEnvironment(source, session: session, at: Date())
         diagnostics.invalidateChecks()
         request(.maintain, source: source)
         // Allow network-driven renewals to settle. A follow-up never initiates a switch.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+        followUp = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(10)) } catch { return }
             self?.request(.observe, source: .followUp)
         }
+    }
+
+    private func refreshPolicy() {
+        diagnostics.updatePolicy(.current)
     }
 
     private func notify(_ event: NotificationKind?) {
@@ -158,6 +187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Only environmental observations can queue. Never replay a stale user action.
     private func request(_ action: TicketSession.Request, source: ObservationSource) {
         guard !updates.relaunching else { return }
+        refreshPolicy()
         if diagnostics.busy {
             if action == .maintain || action == .observe, !pending.contains(source) { pending.append(source) }
             return
@@ -187,12 +217,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @discardableResult
     private func perform(_ action: TicketSession.Request, source: ObservationSource) async -> TicketSession.Result {
+        let managed = ManagedPolicy.current
         let policy = session
-        let result = await Task.detached(priority: .userInitiated) { policy.run(action) }.value
+        let startedAt = Date()
+        let result = await Task.detached(priority: .userInitiated) {
+            policy.run(action, setDefault: { target in
+                guard ManagedPolicy.current == managed else { throw KerberosError.managed }
+                try Kerberos.setDefault(target)
+            })
+        }.value
+        guard ManagedPolicy.current == managed else {
+            refreshPolicy()
+            credentials = nil
+            lastError = "Management settings changed. Check tickets again."
+            updateIcon()
+            if !pending.contains(.check) { pending.append(.check) }
+            return result
+        }
         diagnostics.clients = applications.runningClients()
         let inconsistent = result.issue == .kerberos(.invalidSnapshot)
         diagnostics.record(source, tickets: result.before, previous: credentials, session: policy,
-                           at: Date(), inconsistent: inconsistent && result.before == nil)
+                           at: Date(), inconsistent: inconsistent && result.before == nil, startedAt: startedAt)
         if let before = result.before { notify(events.observe(before)) }
         if result.session.temporary != policy.temporary {
             temporary = result.session.temporary
@@ -217,7 +262,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 notify(SwitchEvents.preferredSwitch(realm: selected.realm))
             }
         }
-        if !policy.readOnly, action == .maintain || action == .endTemporary {
+        if !managed.readOnly, !policy.readOnly, action == .maintain || action == .endTemporary {
             var failed = result.issue != nil && (policy.automatic || policy.temporary != nil)
             if let credentials, policy.automatic, policy.preferred != nil {
                 switch result.session.plan(credentials, at: Date()) {
@@ -266,6 +311,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         // Rendering uses the last completed observation and cannot trigger maintenance.
         menu.removeAllItems()
+        refreshPolicy()
+        let managed = ManagedPolicy.current
         let creds = credentials ?? []
         let now = Date()
         let inspect = action(readOnly ? "Show Read-Only Diagnostics…" : "Start Read-Only Diagnostics…",
@@ -277,8 +324,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let marker = action("Mark Problem", #selector(markProblem))
             marker.toolTip = diagnostics.hotKeyActive ? "Mark this moment from any app with ⌃⌥⌘M." : "Mark this moment in the timeline."
             menu.addItem(marker)
-            let resume = action("Resume Switching…", #selector(resumeSwitching))
-            resume.isEnabled = !diagnostics.busy && !diagnostics.checking
+            let resume = action(managed.readOnly ? "End Diagnostics…" : "Resume Switching…", #selector(resumeSwitching))
+            resume.isEnabled = !diagnostics.busy && !diagnostics.checking && !diagnostics.sheetOpen
+            if managed.readOnly { resume.toolTip = "Your organization requires read-only mode." }
             menu.addItem(resume)
         }
         let sso = action("Platform SSO Status…", #selector(showPlatformSSO))
@@ -305,7 +353,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.target = self
             item.representedObject = c
             item.state = c.isDefault ? .on : .off
-            item.isEnabled = canSwitch && c.isValid(at: now)
+            item.isEnabled = canSwitch && managed.permitsSelection(in: c.realm) && c.isValid(at: now)
             var detail = !c.isValid(at: now) ? "expired" : (c.expires.map { "expires \(timeFmt.string(from: $0))" } ?? "")
             if c.isDefault { detail += detail.isEmpty ? "default" : ", default" }
             if #available(macOS 14.4, *) {
@@ -313,7 +361,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             } else if !detail.isEmpty {
                 item.title = "\(c.principal)   (\(detail))"
             }
-            item.toolTip = !canSwitch ? "Switching paused." : item.isEnabled ? "Click to make this the default credential."
+            item.toolTip = !canSwitch ? "Switching paused." : !managed.permitsSelection(in: c.realm)
+                ? "Your organization manages the preferred realm." : item.isEnabled ? "Click to make this the default credential."
                                          : "Renew this ticket before selecting it."
             menu.addItem(item)
         }
@@ -327,7 +376,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(end)
         } else {
             let choices = temporaryMenu(creds, now: now)
-            choices.isEnabled = canSwitch
+            choices.isEnabled = canSwitch && managed.preferredRealm == nil
             menu.addItem(choices)
         }
 
@@ -347,17 +396,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             realmMenu.addItem(it)
         }
         realmItem.submenu = realmMenu
-        realmItem.isEnabled = canSwitch && temporary == nil
+        realmItem.isEnabled = canSwitch && temporary == nil && managed.preferredRealm == nil
         menu.addItem(realmItem)
 
         let auto = NSMenuItem(title: "Keep preferred realm as default", action: #selector(toggleAuto), keyEquivalent: "")
         auto.target = self
         auto.state = autoSwitch ? .on : .off
-        auto.isEnabled = canSwitch && preferredRealm != nil && temporary == nil
+        auto.isEnabled = canSwitch && preferredRealm != nil && temporary == nil && managed.automatic == nil
         auto.toolTip = "Re-applies the preferred realm whenever macOS resets the default (login, wake, ticket renewal)."
         menu.addItem(auto)
 
         menu.addItem(statusMenu(creds, now: now, timeFmt: timeFmt))
+        if !managed.keys.isEmpty {
+            menu.addItem(disabled(managed.invalid.isEmpty ? "Managed settings · See Settings → Management"
+                                                        : "Invalid policy · See Settings → Management"))
+        }
         menu.addItem(.separator())
         menu.addItem(action("Settings…", #selector(showSettings), key: ","))
         let alerts = action("Warn 10 minutes before expiry", #selector(toggleNotifications))
@@ -433,7 +486,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .temporaryUnavailable: message = "The temporary ticket is unavailable."
         }
         if let lastError { status.addItem(disabled("Error: \(lastError)")) }
-        if readOnly { status.addItem(disabled("Read-only diagnostics. Switching paused.")) }
+        if ManagedPolicy.current.readOnly { status.addItem(disabled("Managed settings prevent switching.")) }
+        else if readOnly { status.addItem(disabled("Read-only diagnostics. Switching paused.")) }
         else if lastError == nil, credentials != nil { status.addItem(disabled(message)) }
         if let returnWarning { status.addItem(disabled(returnWarning)) }
         if let date = lastAutoSwitch {
@@ -473,7 +527,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func select(_ sender: NSMenuItem, minutes: Int?) {
-        guard canSwitch, let selected = sender.representedObject as? Credential else { return }
+        let managed = ManagedPolicy.current
+        guard canSwitch, let selected = sender.representedObject as? Credential,
+              managed.permitsSelection(in: selected.realm), minutes == nil || managed.preferredRealm == nil else { return }
         request(.select(selected, minutes: minutes), source: minutes == nil ? .select : .temporary)
     }
 
@@ -502,13 +558,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func resumeSwitching() {
-        guard readOnly, !diagnostics.busy, !diagnostics.checking else { return }
+        guard readOnly, !diagnostics.busy,
+              !diagnostics.checking, !diagnostics.sheetOpen else { return }
+        let managed = ManagedPolicy.current
         let alert = NSAlert()
-        alert.messageText = "Resume ticket switching?"
-        alert.informativeText = "Automatic rules and any pending temporary return will apply immediately. This can change the default ticket for other applications."
+        alert.messageText = managed.readOnly ? "End diagnostics?" : "Resume ticket switching?"
+        alert.informativeText = managed.readOnly ? "Switching stays disabled while your organization requires read-only mode. Update checks can resume."
+            : "Automatic rules and any pending temporary return will apply immediately. This can change the default ticket for other applications."
         alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Resume Switching")
-        guard alert.runModal() == .alertSecondButtonReturn, !diagnostics.busy else { return }
+        alert.addButton(withTitle: managed.readOnly ? "End Diagnostics" : "Resume Switching")
+        guard alert.runModal() == .alertSecondButtonReturn, !diagnostics.busy, managed == ManagedPolicy.current else { return }
+        cancelFollowUp()
         diagnosticWindow.close()
         shortcut.disable()
         diagnostics.hotKeyActive = false
@@ -525,14 +585,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func choosePreferredRealm(_ sender: NSMenuItem) {
-        guard canSwitch, temporary == nil else { return }
+        guard canSwitch, temporary == nil, ManagedPolicy.current.preferredRealm == nil else { return }
         preferredRealm = sender.representedObject as? String
         if preferredRealm == nil { autoSwitch = false }
         request(.maintain, source: .preference)
     }
 
     @objc private func toggleAuto() {
-        guard canSwitch, temporary == nil, preferredRealm != nil else { return }
+        guard canSwitch, temporary == nil, preferredRealm != nil, ManagedPolicy.current.automatic == nil else { return }
         autoSwitch.toggle()
         request(.maintain, source: .preference)
     }
@@ -576,7 +636,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let final = await perform(.observe, source: .check)
                 if let issue = final.issue { throw issue }
                 let url = try await applications.revalidate(approval)
-                guard !readOnly, let current = final.current, active.isConfirmedDefault(in: current, at: Date()),
+                guard !readOnly, ManagedPolicy.current.permitsSelection(in: active.realm),
+                      active.realm.caseInsensitiveCompare(preferredRealm ?? "") == .orderedSame,
+                      let current = final.current, active.isConfirmedDefault(in: current, at: Date()),
                       temporary.map({ $0.expiresAt > Date() }) ?? true else { throw KerberosError.notConfirmed }
                 _ = try await NSWorkspace.shared.openApplication(at: url, configuration: .init())
                 logClient(.opened)

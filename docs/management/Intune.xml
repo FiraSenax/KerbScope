@@ -1,0 +1,10 @@
+<key>ManagedReadOnly</key>
+<true/>
+<key>ManagedAutomaticSwitching</key>
+<false/>
+<key>ManagedCheckInterval</key>
+<integer>60</integer>
+<key>ManagedAllowNetworkChecks</key>
+<false/>
+<key>ManagedAllowExport</key>
+<true/>

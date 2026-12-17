@@ -11,10 +11,14 @@ switch mode {
 case .invalid: fail(CommandLineMode.usage, code: 64)
 case .help: print(CommandLineMode.usage)
 case .diagnose(let realm):
-    let result = CommandLineMode.diagnose(preferred: realm)
+    let policy = ManagedPolicy.current
+    guard policy.allowsExport else { fail("Managed settings prevent diagnostic exports.") }
+    let result = CommandLineMode.diagnose(preferred: realm ?? policy.preferredRealm)
+    guard ManagedPolicy.current.allowsExport else { fail("Managed settings prevent diagnostic exports.") }
     print(result.report)
     exit(result.success ? 0 : 1)
 case .ensure(let realm):
+    guard ManagedPolicy.current.permitsSelection(in: realm) else { fail("Managed settings prevent this change.") }
     guard !UserDefaults.standard.bool(forKey: AppDelegate.readOnlyKey) else {
         fail("Read-only diagnostics are active. Resume switching in the menu first.")
     }
