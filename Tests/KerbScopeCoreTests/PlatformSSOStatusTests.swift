@@ -207,6 +207,23 @@ import Testing
         #expect(!String(reflecting: history).contains("2025-12"))
     }
 
+    @Test func receiptComparisonSeparatesUnrecognizedExtensionsAndTeams() {
+        let fields = #""extensionIdentifier":"private-extension","teamIdentifier":"private-team""#
+        let initial = status(configured(fields))
+        var history = PlatformSSOHistory()
+        for identifiers in [fields, fields.replacingOccurrences(of: "private-extension", with: "other-extension"),
+                            fields.replacingOccurrences(of: "private-team", with: "other-team")] {
+            let newer = status(configured(identifiers).replacingOccurrences(of: "2025-12-29", with: "2025-12-30"))
+            #expect(initial.providerName == nil && newer.providerName == nil)
+            history.record(newer, after: initial, at: now)
+        }
+        #expect(history.entries.map(\.receipt) == [.later, .unavailable, .unavailable])
+        for value in ["private-extension", "private-team"] {
+            #expect(!String(reflecting: initial).contains(value))
+            #expect(!String(reflecting: history).contains(value))
+        }
+    }
+
     @Test func missingOrConflictingEvidenceCannotSuggestRenewal() {
         let current = status(fixture)
         let incomplete = fixture.replacingOccurrences(of: #""registrationCompleted": true"#,

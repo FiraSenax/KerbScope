@@ -22,6 +22,7 @@ public struct PlatformSSOStatus: Sendable {
     /// Registration evidence only. macOS decides whether to offer a token refresh.
     public private(set) var registrationConfirmed = false
     fileprivate var registration: Bool?
+    fileprivate var providerComparison: Int?
     fileprivate var received: Date?
     fileprivate var lifetime: Lifetime = .unknown
 
@@ -116,6 +117,7 @@ public struct PlatformSSOStatus: Sendable {
         return Self(health: result.0, summary: result.1, configuration: fields, session: session,
                     keys: report.keyDetails(now: now), providerName: provider.name, requiresUserSignIn: needsSignIn,
                     registrationConfirmed: registrationConfirmed, registration: registered,
+                    providerComparison: provider.comparison,
                     received: registrationConfirmed && lifetime != .unknown ? dates?.received : nil, lifetime: lifetime)
     }
 }
@@ -176,7 +178,7 @@ public struct PlatformSSOHistory: Sendable {
     public mutating func record(_ status: PlatformSSOStatus, after previous: PlatformSSOStatus?, at date: Date) {
         let id = (entries.last?.id ?? 0) + 1
         let receipt = previous.map { prior -> ReceiptComparison in
-            guard prior.providerName == status.providerName,
+            guard let provider = prior.providerComparison, provider == status.providerComparison,
                   let before = prior.received, let after = status.received else { return .unavailable }
             if after == before { return .same }
             return after > before ? .later : .earlier
@@ -245,6 +247,7 @@ private struct ExtensionEvidence {
     let name: String?
     let conflicting: Bool
     let description: String
+    let comparison: Int?
 
     init(_ configurations: [Configuration]) {
         let extensions = Set(configurations.compactMap(\.extensionIdentifier))
@@ -252,6 +255,12 @@ private struct ExtensionEvidence {
         let provider = extensions.first.flatMap { Self.providers[$0] }
         conflicting = extensions.count > 1 || teams.count > 1
             || (provider != nil && !teams.isEmpty && teams.first != provider?.1)
+        // Compare adjacent snapshots even for unrecognized providers. Keep only a
+        // process-local hash in the snapshot, never the identifiers or a history key.
+        var hasher = Hasher()
+        hasher.combine(extensions.first)
+        hasher.combine(teams.first)
+        comparison = conflicting ? nil : hasher.finalize()
         name = conflicting ? nil : provider?.0
         if conflicting { description = "Conflicting identifiers" }
         else if let name { description = name }
