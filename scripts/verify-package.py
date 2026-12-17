@@ -51,6 +51,18 @@ def require(condition, message):
         raise SystemExit(f"Package verification failed. {message}")
 
 
+def bundle_versions(version):
+    """Return the numeric short version and the build version for a release tag without its v."""
+    require(isinstance(version, str) and len(version) <= 64, "Invalid release version.")
+    base, suffix, rc = version.partition("-rc.")
+    match = VERSION.fullmatch(base)
+    require(match and all(int(part) < 2**64 for part in match.groups()), "Invalid release version.")
+    if not suffix:
+        return base, base
+    require(re.fullmatch(r"[1-9][0-9]{0,2}", rc) and int(rc) <= 255, "Invalid release candidate number.")
+    return base, f"{base}fc{rc}"
+
+
 def check_update_policy(info, deny_list):
     key = base64.b64decode(info["SUPublicEDKey"], validate=True)
     require(len(key) == 32, "Invalid update key.")
@@ -196,12 +208,16 @@ def check_app(app, files, version, team):
     check_inventory(app, files)
     with (app / "Contents/Info.plist").open("rb") as stream:
         info = plistlib.load(stream)
-    version = version or info.get("CFBundleShortVersionString", "")
-    require(isinstance(version, str) and VERSION.fullmatch(version), "Invalid version.")
+    if version is None:
+        # Local test builds may omit EXPECTED_VERSION. Still enforce the exact pair of bundle fields.
+        build = info.get("CFBundleVersion")
+        require(isinstance(build, str), "Invalid build version.")
+        version = build.replace("fc", "-rc.", 1)
+    short_version, build_version = bundle_versions(version)
     commit = os.getenv("GITHUB_SHA") or info.get("KerbScopeSourceCommit", "")
     require(isinstance(commit, str) and re.fullmatch("[0-9a-f]{40}", commit), "Invalid source revision.")
     template = plistlib.loads((ROOT / "Resources/Info.plist").read_bytes())
-    template.update(CFBundleIdentifier=BUNDLE_ID, CFBundleVersion=version, CFBundleShortVersionString=version,
+    template.update(CFBundleIdentifier=BUNDLE_ID, CFBundleVersion=build_version, CFBundleShortVersionString=short_version,
                     KerbScopeSourceCommit=commit)
     require(info == template, "Unexpected Info.plist values.")
     check_update_policy(info, (app / REVOCATIONS).read_bytes())
@@ -221,7 +237,8 @@ def main():
     team = os.getenv("APPLE_TEAM_ID") if args.notarized else None
     if args.notarized:
         require(team and re.fullmatch(r"[A-Z0-9]{10}", team), "Set APPLE_TEAM_ID.")
-        require(version and VERSION.fullmatch(version), "Set EXPECTED_VERSION.")
+        require(version, "Set EXPECTED_VERSION.")
+        bundle_versions(version)
     files = FILES | ({"Contents/CodeResources"} if args.notarized else set())
     if args.kind == "zip":
         check_zip(args.path, files)

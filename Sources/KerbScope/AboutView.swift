@@ -1,4 +1,5 @@
 import AppKit
+import KerbScopeCore
 import SwiftUI
 
 enum Project {
@@ -12,7 +13,8 @@ enum Project {
 @MainActor
 struct ProjectHeader: View {
     let iconSize: CGFloat
-    private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+    private let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String)
+        .flatMap(UpdatePolicy.releaseVersion(forBuild:))
 
     var body: some View {
         VStack(spacing: 5) {

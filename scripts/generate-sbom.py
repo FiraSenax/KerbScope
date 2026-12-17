@@ -81,6 +81,7 @@ def distributions(build, version):
 
 def runtime(root, version, commit):
     """Measure files in the release ZIP, including the re-signed nested code."""
+    short_version, build_version = PACKAGE["bundle_versions"](version)
     build = root / "build"
     sdk = build / "sparkle"
     archive = build / "KerbScope.zip"
@@ -103,7 +104,8 @@ def runtime(root, version, commit):
         app_info = info("Contents/Info.plist")
         require(app_info.get("CFBundleIdentifier") == PACKAGE["BUNDLE_ID"]
                 and app_info.get("CFBundleExecutable") == "KerbScope"
-                and app_info.get("CFBundleShortVersionString") == app_info.get("CFBundleVersion") == version
+                and app_info.get("CFBundleShortVersionString") == short_version
+                and app_info.get("CFBundleVersion") == build_version
                 and app_info.get("KerbScopeSourceCommit") == commit, "Wrong application, version or source revision.")
         app = {
             "type": "application", "name": "KerbScope", "version": version, "bom-ref": "kerbscope",
@@ -156,7 +158,6 @@ def runtime(root, version, commit):
 
 
 def generate(root, version, commit, check=False):
-    require(PACKAGE["VERSION"].fullmatch(version), "Set EXPECTED_VERSION to a numeric release version.")
     require(re.fullmatch(r"[a-f0-9]{40}", commit) and commit != "0" * 40, "Set GITHUB_SHA to the release commit.")
     output = root / "build" / OUTPUT
     app, sparkle = runtime(root, version, commit)

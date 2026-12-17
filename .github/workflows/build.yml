@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Test build version (for example 0.6.0). Manual builds never publish a release.
+        description: Test version such as 0.7.0 or 0.7.0-rc.1. Manual builds never publish a release.
         type: string
         default: "0.0.0"
       notarize:
@@ -31,6 +31,10 @@ jobs:
       sign: ${{ steps.plan.outputs.sign }}
       version: ${{ steps.plan.outputs.version }}
     steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Select build type
         id: plan
         env:
@@ -40,6 +44,8 @@ jobs:
         run: |
           sign=false
           version="${TEST_VERSION:-0.0.0}"
+          # Exercise RC packaging on pull requests without granting signing access.
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then version=0.0.0-rc.1; fi
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* && "$DELETED" != true ]]; then
             sign=true
             version="${GITHUB_REF_NAME#v}"
@@ -50,16 +56,13 @@ jobs:
             fi
             sign=true
           fi
-          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "::error::Use 1.2.3 for a test build or v1.2.3 for a release tag"
+          source scripts/release-version.sh
+          if ! parse_release_version "$version"; then
+            echo "::error::Expected a version like 1.2.3 or 1.2.3-rc.1"
             exit 1
           fi
           echo "sign=$sign" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - &checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       - &python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -70,6 +73,7 @@ jobs:
         run: |
           python3 -I scripts/test-release.py
           python3 -I scripts/test-sbom.py
+          scripts/test-publish.sh
       - name: Check signing eligibility before requesting the signing environment
         if: steps.plan.outputs.sign == 'true'
         env:
@@ -267,17 +271,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           MANIFEST_SHA: ${{ needs.sign.outputs.manifest_sha }}
-        run: |
-          (
-            cd dist
-            test "$MANIFEST_SHA" = "$(sha256sum SHA256SUMS.txt SHA256SUMS.txt.sig | sha256sum | cut -d ' ' -f1)"
-            test "$(cat SOURCE_COMMIT.txt)" = "$GITHUB_SHA"
-            sha256sum --strict --check SHA256SUMS.txt
-          )
-          scripts/check-release-ref.sh
-          notes="$RUNNER_TEMP/notes.md"
-          scripts/release-notes.sh "$GITHUB_REF_NAME" > "$notes"
-          gh release create "$GITHUB_REF_NAME" --verify-tag --notes-file "$notes" \
-            --title "KerbScope ${GITHUB_REF_NAME#v}" dist/KerbScope.dmg dist/KerbScope.zip \
-            dist/KerbScope.cdx.json dist/SOURCE_COMMIT.txt dist/THIRD_PARTY_LICENSES.txt \
-            dist/appcast.xml dist/SHA256SUMS.txt dist/SHA256SUMS.txt.sig
+        run: scripts/publish-release.sh

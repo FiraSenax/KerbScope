@@ -16,6 +16,19 @@ public enum UpdateRevocationFeed {
     }
 
     public static func fetch() async -> Data? {
+        await fetch(source, limit: UpdateRevocations.byteLimit)
+    }
+
+    /// Discovery only. Sparkle must still authenticate the selected feed and its archive.
+    public static func candidateFeed(current: String, enabled: Bool) async -> URL? {
+        guard enabled, let data = await fetch(
+            "https://api.github.com/repos/FiraSenax/KerbScope/releases?per_page=30",
+            limit: UpdatePolicy.releaseListByteLimit
+        ) else { return nil }
+        return UpdatePolicy.candidateFeed(from: data, current: current)
+    }
+
+    private static func fetch(_ source: String, limit: Int) async -> Data? {
         guard !Task.isCancelled, let url = URL(string: source) else { return nil }
         let session = URLSession(configuration: configuration(), delegate: PublicOnly(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
@@ -23,10 +36,10 @@ public enum UpdateRevocationFeed {
             let (bytes, response) = try await session.bytes(from: url)
             guard let http = response as? HTTPURLResponse, http.statusCode == 200,
                   http.url?.absoluteString == source,
-                  http.expectedContentLength < UpdateRevocations.byteLimit else { return nil }
+                  http.expectedContentLength < limit else { return nil }
             var data = Data()
             for try await byte in bytes {
-                guard !Task.isCancelled, data.count + 1 < UpdateRevocations.byteLimit else { return nil }
+                guard !Task.isCancelled, data.count + 1 < limit else { return nil }
                 data.append(byte)
             }
             return data

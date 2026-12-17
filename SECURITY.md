@@ -24,7 +24,13 @@ GitHub daily by default. In **Settings → Updates** you can turn checks off or
 opt in to **Download and install on quit**. New checks and relaunches pause
 during read-only diagnostics and active ticket operations.
 
-The updater requires a signed feed for KerbScope and a newer stable version.
+The updater requires a signed KerbScope feed and a newer version.
+Stable is the default channel. With [Release Candidates](docs/usage.md#try-a-release-candidate)
+enabled, KerbScope also queries GitHub's public releases API for the most
+recent 30 releases. The app builds a feed URL from a valid candidate tag and
+requires the signed feed to identify the RC channel. If discovery fails or a
+final version supersedes the candidate, it uses the usual stable feed.
+The releases API cannot supply a new signing key or choose a download host.
 Feed signature failures never expire. Recovery requires a trusted manual
 installation if the signing key is lost.
 It accepts a full ZIP of up to 50 MiB at the matching GitHub release URL.

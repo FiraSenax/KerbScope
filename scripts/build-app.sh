@@ -3,12 +3,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="${1:-0.7.0}"
+source scripts/release-version.sh
+VERSION="${1-0.7.0}"
 BUNDLE_ID="${BUNDLE_ID:-io.github.kerbswitch}"
 commit="${GITHUB_SHA:-$(git rev-parse HEAD)}"
 [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid source commit" >&2; exit 1; }
-if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-  echo "Expected a numeric version like 1.2.3" >&2
+if ! parse_release_version "$VERSION"; then
+  echo "Expected a release version like 1.2.3 or 1.2.3-rc.1" >&2
   exit 1
 fi
 
@@ -45,8 +46,8 @@ while IFS= read -r path; do
 done <<< "$paths"
 cp -X Resources/Info.plist "$APP/Contents/Info.plist"
 plutil -replace CFBundleIdentifier -string "$BUNDLE_ID" "$APP/Contents/Info.plist"
-plutil -replace CFBundleShortVersionString -string "$VERSION" "$APP/Contents/Info.plist"
-plutil -replace CFBundleVersion -string "$VERSION" "$APP/Contents/Info.plist"
+plutil -replace CFBundleShortVersionString -string "$RELEASE_BASE" "$APP/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "$RELEASE_BUILD" "$APP/Contents/Info.plist"
 plutil -replace KerbScopeSourceCommit -string "$commit" "$APP/Contents/Info.plist"
 plutil -lint "$APP/Contents/Info.plist"
 

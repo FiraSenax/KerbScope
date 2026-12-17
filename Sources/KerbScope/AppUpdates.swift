@@ -16,6 +16,9 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     private var scheduledRefresh: Task<Void, Never>?
     private var refresh: Task<Void, Never>?
     private var refreshedAt: Date?
+    private var candidateFeed: URL?
+    private static let candidatePreference = "includeReleaseCandidates"
+    @Published private var candidates = UserDefaults.standard.bool(forKey: AppUpdates.candidatePreference)
     @Published private var checkingKey = false
     private var reminderChanged: (() -> Void)?
     @Published private(set) var hasReminder = false {
@@ -28,6 +31,18 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
 
     private var idle: Bool { unavailable == nil && !paused && !busy && !relaunching }
     var canCheck: Bool { idle && started && !checkingKey && updater?.canCheckForUpdates == true }
+    var canChangeChannel: Bool {
+        !checkingKey && !relaunching && !hasReminder && postponed == nil && updater?.sessionInProgress == false
+    }
+    var includeCandidates: Bool {
+        get { candidates }
+        set {
+            guard canChangeChannel, newValue != candidates else { return }
+            candidateFeed = nil
+            candidates = newValue
+            UserDefaults.standard.set(newValue, forKey: Self.candidatePreference)
+        }
+    }
     var checkTitle: String {
         if checkingKey { return "Checking Update Key…" }
         return hasReminder ? "Review Update…" : "Check for Updates…"
@@ -101,6 +116,7 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
         updater.userAgentString = "KerbScope"
         observation = Publishers.MergeMany(
             updater.publisher(for: \.canCheckForUpdates),
+            updater.publisher(for: \.sessionInProgress),
             updater.publisher(for: \.automaticallyChecksForUpdates),
             updater.publisher(for: \.automaticallyDownloadsUpdates),
             updater.publisher(for: \.allowsAutomaticUpdates)
@@ -185,12 +201,20 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     private func refreshKey(manual: Bool = false) {
         guard idle, !checkingKey, manual || checksAutomatically, keyAllowed(manual: manual) else { return }
         checkingKey = true
+        candidateFeed = nil
+        let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+        let discover = includeCandidates
         refresh = Task { [weak self] in
+            async let feed = UpdateRevocationFeed.candidateFeed(current: current, enabled: discover)
             let data = await UpdateRevocationFeed.fetch()
+            let selectedFeed = await feed
             guard let self else { return }
             checkingKey = false
             guard keyAllowed(data, manual: manual && !Task.isCancelled), idle else { return }
-            if !Task.isCancelled { refreshedAt = Date() }
+            if !Task.isCancelled {
+                refreshedAt = Date()
+                candidateFeed = selectedFeed
+            }
             if !started {
                 startIfNeeded()
             } else if manual, !Task.isCancelled, canCheck {
@@ -214,6 +238,16 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
 
     func updaterWillNotScheduleUpdateCheck(_ updater: SPUUpdater) { scheduledRefresh?.cancel() }
 
+    func allowedChannels(for updater: SPUUpdater) -> Set<String> {
+        includeCandidates ? ["rc"] : []
+    }
+
+    func feedURLString(for updater: SPUUpdater) -> String? {
+        // Returning nil keeps the stable feed from Info.plist, including on discovery failure.
+        guard includeCandidates, let refreshedAt, abs(refreshedAt.timeIntervalSinceNow) <= 120 else { return nil }
+        return candidateFeed?.absoluteString
+    }
+
     func updater(_ updater: SPUUpdater, mayPerform updateCheck: SPUUpdateCheck) throws {
         guard idle, keyAllowed() else { throw CocoaError(.userCancelled) }
         if updateCheck == .updatesInBackground {
@@ -226,13 +260,15 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     private func accepts(_ item: SUAppcastItem) -> Bool {
         // Reject incomplete offers up front. Sparkle verifies the archive bytes before extraction.
         guard let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
-              item.signingValidationStatus == .succeeded, item.versionString == item.displayVersionString,
+              item.signingValidationStatus == .succeeded,
               let enclosure = item.propertiesDictionary["enclosure"] as? [String: String],
               let signature = enclosure["sparkle:edSignature"], Data(base64Encoded: signature)?.count == 64,
-              item.installationType == "application", item.channel == nil, !item.isDeltaUpdate,
+              item.installationType == "application", !item.isDeltaUpdate,
               item.deltaUpdates?.isEmpty != false, !item.isInformationOnlyUpdate else { return false }
         return UpdatePolicy.accepts(current: current, version: item.versionString,
-                                    asset: item.fileURL, size: item.contentLength)
+                                    asset: item.fileURL, size: item.contentLength,
+                                    displayVersion: item.displayVersionString, channel: item.channel,
+                                    includeCandidates: includeCandidates)
     }
 
     func updater(_ updater: SPUUpdater, shouldProceedWithUpdate item: SUAppcastItem,

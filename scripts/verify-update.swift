@@ -17,8 +17,12 @@ func read(_ name: String) throws -> Data {
 }
 
 func verify(version: String, revision: String, publicKey: String) throws {
-    require(version.range(of: #"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$"#, options: .regularExpression) != nil
-            && revision.range(of: #"^[a-f0-9]{40}$"#, options: .regularExpression) != nil, "Invalid version or commit.")
+    let release = #/((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))(?:-rc\.([1-9][0-9]{0,2}))?/#
+    guard version.utf8.count <= 64, let match = version.wholeMatch(of: release),
+          match.1.split(separator: ".").allSatisfy({ UInt64($0) != nil }),
+          revision.wholeMatch(of: #/[a-f0-9]{40}/#) != nil else { throw CocoaError(.fileReadCorruptFile) }
+    let build = String(match.1) + (match.2.map { "fc\($0)" } ?? "")
+    if let candidate = match.2 { require(UInt8(candidate) != nil, "Invalid release candidate number.") }
     let key = try Curve25519.Signing.PublicKey(rawRepresentation: Data(base64Encoded: publicKey) ?? Data())
     let manifest = try read("SHA256SUMS.txt")
     let signature = String(decoding: try read("SHA256SUMS.txt.sig"), as: UTF8.self)
@@ -56,7 +60,15 @@ func verify(version: String, revision: String, publicKey: String) throws {
     let feedVersion = try element(item, "sparkle:version").stringValue
     let shortVersion = try element(item, "sparkle:shortVersionString").stringValue
     let minimum = try element(item, "sparkle:minimumSystemVersion").stringValue
-    require(bundle == "io.github.kerbswitch" && feedVersion == version && shortVersion == version && minimum == "13.0",
+    let channels = item.children?.compactMap { $0 as? XMLElement }.filter { $0.localName == "channel" } ?? []
+    if match.2 == nil {
+        require(channels.isEmpty, "Stable release has a channel.")
+    } else {
+        require(channels.count == 1 && channels[0].name == "sparkle:channel" && channels[0].stringValue == "rc"
+                && channels[0].uri == "http://www.andymatuschak.org/xml-namespaces/sparkle",
+                "Missing or incorrect release candidate channel.")
+    }
+    require(bundle == "io.github.kerbswitch" && feedVersion == build && shortVersion == version && minimum == "13.0",
             "Wrong appcast identifier, version or system requirement.")
     let file = try element(item, "enclosure")
     let archive = try read("KerbScope.zip")
