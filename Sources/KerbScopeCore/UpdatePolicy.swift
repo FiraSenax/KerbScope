@@ -1,6 +1,47 @@
 import CryptoKit
 import Foundation
 
+/// Sparkle asks for the feed synchronously. A scheduled check after sleep can
+/// arrive before the release list does, so wait for both operations to finish.
+public struct UpdatePreflight {
+    private var refreshedAt: Date?
+    private var feed: URL?
+    private var pending = false
+
+    public init() {}
+
+    public mutating func begin() {
+        refreshedAt = nil
+        feed = nil
+    }
+
+    public mutating func complete(feed: URL?, now: Date = Date()) {
+        self.feed = feed
+        refreshedAt = now
+    }
+
+    public func isFresh(at now: Date = Date()) -> Bool {
+        guard let refreshedAt else { return false }
+        return abs(refreshedAt.timeIntervalSince(now)) <= 120
+    }
+
+    public func candidateFeed(at now: Date = Date()) -> URL? {
+        isFresh(at: now) ? feed : nil
+    }
+
+    public mutating func deferIfNeeded(at now: Date = Date()) -> Bool {
+        guard !isFresh(at: now) else { return false }
+        pending = true
+        return true
+    }
+
+    public mutating func takeRetry(refreshing: Bool, sessionActive: Bool, now: Date = Date()) -> Bool {
+        guard pending, !refreshing, !sessionActive else { return false }
+        pending = false
+        return isFresh(at: now)
+    }
+}
+
 /// Only a newer KerbScope.zip from the matching channel and GitHub tag is eligible.
 /// Sparkle still authenticates the signed appcast, archive and application.
 public enum UpdatePolicy {

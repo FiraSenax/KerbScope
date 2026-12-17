@@ -8,6 +8,40 @@ import Testing
     private let fingerprint = "66687aadf862bd776c8fc18b8e9f8e20089714856ee233b3902a591d0d5f2925"
     private typealias Failure = UpdateRevocations.Failure
 
+    @Test func missedPreflightRetriesOnceRegardlessOfCompletionOrder() throws {
+        let feed = try #require(URL(string: "https://example.com/appcast.xml"))
+        for networkFirst in [true, false] {
+            var state = UpdatePreflight()
+            let deferred = state.deferIfNeeded()
+            #expect(deferred)
+            state.begin()
+            if networkFirst { state.complete(feed: feed) }
+            let early = state.takeRetry(refreshing: !networkFirst, sessionActive: networkFirst)
+            #expect(!early)
+            if !networkFirst { state.complete(feed: feed) }
+            let ready = state.takeRetry(refreshing: false, sessionActive: false)
+            let again = state.takeRetry(refreshing: false, sessionActive: false)
+            #expect(ready && !again)
+            #expect(state.candidateFeed() == feed)
+        }
+    }
+
+    @Test func discoveryFailureFallsBackWithoutRetryLoop() {
+        var state = UpdatePreflight()
+        let now = Date()
+        state.complete(feed: URL(string: "https://example.com/appcast.xml"), now: now)
+        let wake = now.addingTimeInterval(121)
+        #expect(state.candidateFeed(at: wake) == nil)
+        let deferred = state.deferIfNeeded(at: wake)
+        #expect(deferred)
+        state.begin()
+        state.complete(feed: nil, now: wake)
+        let retry = state.takeRetry(refreshing: false, sessionActive: false, now: wake)
+        let deferredAgain = state.deferIfNeeded(at: wake)
+        #expect(retry && !deferredAgain)
+        #expect(state.candidateFeed(at: wake) == nil)
+    }
+
     @Test func onlyNewerStableVersionsWithBoundedSizes() {
         func accepts(_ version: String, size: UInt64 = 10) -> Bool {
             let url = URL(string: expected.replacingOccurrences(of: "0.10.0", with: version))

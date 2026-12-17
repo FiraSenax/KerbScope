@@ -15,8 +15,7 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     private var revocations: UpdateRevocations?
     private var scheduledRefresh: Task<Void, Never>?
     private var refresh: Task<Void, Never>?
-    private var refreshedAt: Date?
-    private var candidateFeed: URL?
+    private var preflight = UpdatePreflight()
     private static let candidatePreference = "includeReleaseCandidates"
     @Published private var candidates = UserDefaults.standard.bool(forKey: AppUpdates.candidatePreference)
     @Published private var checkingKey = false
@@ -38,7 +37,7 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
         get { candidates }
         set {
             guard canChangeChannel, newValue != candidates else { return }
-            candidateFeed = nil
+            preflight = UpdatePreflight()
             candidates = newValue
             UserDefaults.standard.set(newValue, forKey: Self.candidatePreference)
         }
@@ -53,6 +52,7 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
         set {
             updater?.automaticallyChecksForUpdates = newValue
             if !newValue {
+                preflight = UpdatePreflight()
                 scheduledRefresh?.cancel()
                 refresh?.cancel()
             }
@@ -168,6 +168,7 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
         if paused != readOnly {
             paused = readOnly
             if paused {
+                preflight = UpdatePreflight()
                 scheduledRefresh?.cancel()
                 refresh?.cancel()
             }
@@ -201,7 +202,7 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     private func refreshKey(manual: Bool = false) {
         guard idle, !checkingKey, manual || checksAutomatically, keyAllowed(manual: manual) else { return }
         checkingKey = true
-        candidateFeed = nil
+        preflight.begin()
         let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
         let discover = includeCandidates
         refresh = Task { [weak self] in
@@ -210,10 +211,10 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
             let selectedFeed = await feed
             guard let self else { return }
             checkingKey = false
+            defer { resumeCandidateCheckIfReady() }
             guard keyAllowed(data, manual: manual && !Task.isCancelled), idle else { return }
             if !Task.isCancelled {
-                refreshedAt = Date()
-                candidateFeed = selectedFeed
+                preflight.complete(feed: selectedFeed)
             }
             if !started {
                 startIfNeeded()
@@ -244,8 +245,14 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
 
     func feedURLString(for updater: SPUUpdater) -> String? {
         // Returning nil keeps the stable feed from Info.plist, including on discovery failure.
-        guard includeCandidates, let refreshedAt, abs(refreshedAt.timeIntervalSinceNow) <= 120 else { return nil }
-        return candidateFeed?.absoluteString
+        includeCandidates ? preflight.candidateFeed()?.absoluteString : nil
+    }
+
+    private func resumeCandidateCheckIfReady() {
+        guard let updater,
+              preflight.takeRetry(refreshing: checkingKey, sessionActive: updater.sessionInProgress),
+              includeCandidates, checksAutomatically, canCheck, keyAllowed() else { return }
+        updater.checkForUpdatesInBackground()
     }
 
     func updater(_ updater: SPUUpdater, mayPerform updateCheck: SPUUpdateCheck) throws {
@@ -253,7 +260,11 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
         if updateCheck == .updatesInBackground {
             guard checksAutomatically else { throw CocoaError(.userCancelled) }
             // A sleeping Mac may have missed the scheduled preflight.
-            if (refreshedAt?.timeIntervalSinceNow ?? -.infinity) < -120 { refreshKey() }
+            if includeCandidates && preflight.deferIfNeeded() {
+                refreshKey()
+                throw CocoaError(.userCancelled)
+            }
+            if !preflight.isFresh() { refreshKey() }
         }
     }
 
@@ -303,6 +314,7 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
 
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
         objectWillChange.send() // lastUpdateCheckDate
+        resumeCandidateCheckIfReady()
     }
 }
 
