@@ -8,7 +8,8 @@ downloads. The verifier uses the Sparkle public key from that checkout.
 If you suspect a key compromise, stop and follow the [security policy](../SECURITY.md).
 
 Place all eight published files in `build/`. Set `EXPECTED_VERSION` to the
-numeric version without the leading `v` and `APPLE_TEAM_ID` to the trusted team.
+full version without the leading `v` (such as `0.7.0-rc.1` or `0.7.0`)
+and `APPLE_TEAM_ID` to the trusted team.
 Run from the repository root with Xcode and Python 3.13 available.
 
 ```bash
@@ -54,14 +55,14 @@ have no distribution credentials. Use the published release assets for
 installation. Test artifacts and the one-day `unsigned-input` ZIP are
 intermediate builds.
 
-1. Merge reviewed notes in `docs/releases/vX.Y.Z.md` with the release commit.
+1. Merge reviewed notes in `docs/releases/<tag>.md` with the release commit.
    The fallback uses GitHub's changelog without the first-contribution section.
 2. Run a signed rehearsal from the tip of `main` with the intended version.
    Manual runs never publish. A recipient's base64 DER public certificate
    enables a one-day encrypted rehearsal artifact. Without it the workflow
    skips the signed artifact upload. Treat the certificate as public and
    confirm the recipient before submitting the workflow.
-3. Create a numeric `vX.Y.Z` tag on that same commit. The workflow checks
+3. Create a `vX.Y.Z` or `vX.Y.Z-rc.N` tag on that same commit. The workflow checks
    the checkout, event SHA, live `main` and applicable tag before granting
    access to signing, before each signing stage and before publication.
    If a tag becomes stale, use a fresh version. Never move a published tag.
@@ -73,6 +74,22 @@ intermediate builds.
    compares the transferred manifest and signature against the signing job's
    digest, checks the revision and hashes, then creates the GitHub release.
    Recheck the public downloads using the procedure above.
+
+### Release candidates
+
+Use sequential candidate numbers from 1 to 255 without leading zeros.
+Each candidate goes through the full signing, notarization and verification
+process. GitHub marks it as a prerelease and keeps the existing latest
+release. The stable feed remains at `releases/latest/download/appcast.xml`.
+
+For `v0.7.0-rc.1`, macOS sees short version `0.7.0` and build `0.7.0fc1`.
+Sparkle compares that build with subsequent candidates and the final
+`0.7.0`. The candidate feed declares channel `rc`. The display version,
+asset URLs, checksum signature and SBOM all include `0.7.0-rc.1`.
+The final release gets a fresh build and a signed feed without a channel.
+Never relabel a candidate as final.
+
+### Signing environment
 
 Only the `release-signing` environment should hold signing material. Limit it
 to `main` and `v*` tags. Leave `test-build` free of credentials. The signing
@@ -119,6 +136,7 @@ The release and inventory tests use offline fixtures. Run from the repository ro
 ```bash
 python3 -I scripts/test-release.py
 python3 -I scripts/test-sbom.py
+scripts/test-publish.sh
 for script in scripts/*.sh; do bash -n "$script" || exit 1; done
 actionlint .github/workflows/*.yml
 ```

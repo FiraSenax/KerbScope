@@ -6,7 +6,13 @@ key="${SPARKLE_PRIVATE_KEY:?Missing update signing key}"
 unset SPARKLE_PRIVATE_KEY
 version="${EXPECTED_VERSION:?}"
 revision="${GITHUB_SHA:?}"
-[[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ && "$revision" =~ ^[0-9a-f]{40}$ ]]
+source scripts/release-version.sh
+parse_release_version "$version"
+[[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+channel=""
+if [[ -n "$RELEASE_RC" ]]; then
+  channel=$'      <sparkle:channel>rc</sparkle:channel>\n'
+fi
 signer="$PWD/build/sparkle/bin/sign_update"
 sign() { printf '%s' "$key" | "$signer" --ed-key-file - "$@"; }
 cd build
@@ -23,7 +29,7 @@ cat > appcast.xml <<XML
     <sparkle:bundleIdentifier>io.github.kerbswitch</sparkle:bundleIdentifier>
     <item>
       <title>KerbScope $version</title>
-      <sparkle:version>$version</sparkle:version>
+${channel}      <sparkle:version>$RELEASE_BUILD</sparkle:version>
       <sparkle:shortVersionString>$version</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
       <enclosure url="https://github.com/FiraSenax/KerbScope/releases/download/v$version/KerbScope.zip" length="$size" type="application/octet-stream" sparkle:edSignature="$signature"/>

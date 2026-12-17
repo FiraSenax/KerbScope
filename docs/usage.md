@@ -282,6 +282,20 @@ or opt into **Download and install on quit** under **Settings… → Updates**.
 You can turn off scheduled checks or use **Check for Updates…** in the menu.
 Read-only diagnostics pause new checks and postpone relaunches.
 
+### Try a release candidate
+
+Starting with 0.7.0-rc.1, **Settings… → Updates → Update channel** offers
+**Stable** (the default) and **Release Candidates**. The second option
+includes prereleases as well as newer stable releases. Your installation
+preference applies to both. Choose **Check for Updates…** to check immediately.
+
+On 0.6.0, download the first candidate manually from
+[Releases](https://github.com/FiraSenax/KerbScope/releases) and install the DMG.
+**About KerbScope** shows the full version, including the RC number.
+Leave the channel on **Stable** to wait for the final release, or choose
+**Release Candidates** to receive subsequent candidates too. Switching back
+to Stable keeps your current build until a newer stable build is available.
+
 In-app updates require a Developer ID build in a writable local folder.
 For managed installations, follow your organization's distribution process.
 See the [security policy](../SECURITY.md) for network requests and recovery.

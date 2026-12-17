@@ -13,7 +13,8 @@ case "${GITHUB_EVENT_NAME:?}:${GITHUB_REF:?}" in
   workflow_dispatch:refs/heads/main) exit 0 ;;
   push:refs/tags/v*)
     tag="${GITHUB_REF#refs/tags/}"
-    [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail "Invalid release tag."
+    source "${BASH_SOURCE[0]%/*}/release-version.sh"
+    parse_release_version "${tag#v}" || fail "Invalid release tag."
     # Resolve a lightweight or annotated tag without a branch-name fallback.
     object="$(gh api "$api/ref/tags/$tag" --jq '.object | .type + " " + .sha')"
     if [[ "$object" =~ ^tag\ ([a-f0-9]{40})$ ]]; then

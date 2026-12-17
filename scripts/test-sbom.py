@@ -94,6 +94,50 @@ class RuntimeInventory(unittest.TestCase):
         for value in (str(self.root), str(ROOT), self.info["UnrelatedSetting"], "Bandit", "dmgbuild"):
             self.assertNotIn(value, self.output.read_text())
 
+    def test_release_candidate(self):
+        version = f"{VERSION}-rc.12"
+        with self.assertRaises(SystemExit):
+            self.generate(version)
+        self.info["CFBundleVersion"] = f"{VERSION}fc12"
+        self.pack()
+        bom = self.generate(version)
+        self.assertEqual(self.generate(version, check=True), bom)
+        app = bom["metadata"]["component"]
+        self.assertEqual(app["version"], version)
+        self.assertEqual(app["purl"], f"pkg:github/firasenax/kerbscope@v{version}")
+        self.assertEqual({r["url"] for r in app["externalReferences"] if r["type"] == "distribution"},
+                         {f"{SBOM['APP_URL']}/releases/download/v{version}/KerbScope.{ext}" for ext in ("dmg", "zip")})
+        for other in (VERSION, f"{VERSION}-rc.11", f"{VERSION}fc12"):
+            with self.subTest(version=other), self.assertRaises(SystemExit):
+                self.generate(other)
+        self.info["CFBundleShortVersionString"] = version
+        self.pack()
+        with self.assertRaises(SystemExit):
+            self.generate(version)
+
+    def test_bundle_versions(self):
+        parse = PACKAGE["bundle_versions"]
+        self.assertEqual(parse(VERSION), (VERSION, VERSION))
+        for field in range(3):
+            parts = VERSION.split(".")
+            parts[field] = str(2**64 - 1)
+            base = ".".join(parts)
+            self.assertEqual(parse(f"{base}-rc.1"), (base, f"{base}fc1"))
+            parts[field] = str(2**64)
+            with self.subTest(field=field), self.assertRaises(SystemExit):
+                parse(".".join(parts))
+        for number in (1, 9, 10, 255):
+            self.assertEqual(parse(f"{VERSION}-rc.{number}"), (VERSION, f"{VERSION}fc{number}"))
+        base = ".".join(("1" * 20, "1" * 20, "1" * 17))
+        self.assertEqual(parse(f"{base}-rc.1"), (base, f"{base}fc1"))
+        with self.assertRaises(SystemExit):
+            parse(f"{base}-rc.10")
+        for value in ("01.2.3-rc.1", "1.02.3-rc.1", "1.2.03-rc.1", "1.2.3-rc.0", "1.2.3-rc.01",
+                      "1.2.3-rc.256", "1.2.3-rc.1-rc.2", "1.2.3-rc.1\n", "1.2.3-rc.١", "1.2.3fc1",
+                      "1" * 61 + ".2.3", "1" * 56 + ".2.3-rc.1"):
+            with self.subTest(version=value), self.assertRaises(SystemExit):
+                parse(value)
+
     def test_invalid_or_mismatched_metadata(self):
         for version, commit in (("", COMMIT), ("01.2.3", COMMIT), ("1.2.4", COMMIT),
                                 (VERSION, ""), (VERSION, "a" * 39), (VERSION, "b" * 40)):

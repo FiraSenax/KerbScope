@@ -160,6 +160,17 @@ private struct UpdateSettings: View {
             } else {
                 GroupBox {
                     VStack(alignment: .leading, spacing: 10) {
+                        Picker("Update channel", selection: $updates.includeCandidates) {
+                            Text("Stable").tag(false)
+                            Text("Release Candidates").tag(true)
+                        }
+                        .disabled(!updates.canChangeChannel)
+                        if updates.includeCandidates {
+                            Text("Includes prereleases. Your install preference applies to these builds too.")
+                                .font(.callout).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Divider()
                         Toggle(isOn: $updates.checksAutomatically) {
                             Label("Automatically check for updates", systemImage: "arrow.triangle.2.circlepath")
                                 .frame(maxWidth: .infinity, alignment: .leading)
