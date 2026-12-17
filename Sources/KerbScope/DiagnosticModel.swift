@@ -4,6 +4,25 @@ import SwiftUI
 
 @MainActor
 final class DiagnosticModel: ObservableObject {
+    enum Sheet: String, Identifiable {
+        case endpoint, support
+        var id: String { rawValue }
+    }
+
+    @Published var sheet: Sheet?
+    @Published private(set) var managed = ManagedPolicy.current
+    var sheetOpen: Bool { sheet != nil }
+
+    func updatePolicy(_ value: ManagedPolicy) {
+        guard managed != value else { return }
+        // A category such as "Preferred" has a different meaning under a new target.
+        if managed.preferredRealm != value.preferredRealm { clear() }
+        managed = value
+        if !value.allowsExport { sheet = nil }
+        invalidateChecks()
+        removeBaseline()
+    }
+
     @Published var timeline = DiagnosticTimeline()
     @Published var clients: [String] = []
     @Published var lastSample: Date?
@@ -44,15 +63,15 @@ final class DiagnosticModel: ObservableObject {
     }
 
     var dnsAvailable: Bool {
-        guard let realm = policy().preferred else { return false }
+        guard managed.allowsNetwork, let realm = policy().preferred else { return false }
         return EnvironmentChecks.validRealm(realm)
     }
 
     func record(_ source: ObservationSource, tickets: [Credential]?, previous: [Credential]?,
-                session: TicketSession, at date: Date, inconsistent: Bool = false) {
+                session: TicketSession, at date: Date, inconsistent: Bool = false, startedAt: Date? = nil) {
         let lastID = timeline.entries.last?.id
         timeline.record(source, tickets: tickets, previous: previous, session: session,
-                        at: date, running: clients.count, inconsistent: inconsistent)
+                        at: date, running: clients.count, inconsistent: inconsistent, startedAt: startedAt)
         if let latest = timeline.entries.last, latest.id != lastID,
            latest.change == .identity || latest.change == .lost { defaultChanges += 1 }
         sample = DiagnosticSnapshot(tickets: tickets, preferred: session.preferred, at: date, inconsistent: inconsistent)
@@ -89,6 +108,7 @@ final class DiagnosticModel: ObservableObject {
     }
 
     func invalidateChecks() {
+        if sheet == .endpoint { sheet = nil }
         probe?.cancel()
         probe = nil
         checking = false
@@ -103,11 +123,13 @@ final class DiagnosticModel: ObservableObject {
     }
 
     func checkDNS() {
-        guard let realm = policy().preferred, EnvironmentChecks.validRealm(realm) else { return }
+        guard ManagedPolicy.current.allowsNetwork,
+              let realm = policy().preferred, EnvironmentChecks.validRealm(realm) else { return }
         run { .dns(await EnvironmentChecks.dns(realm: realm)) }
     }
 
     func checkClock() {
+        guard ManagedPolicy.current.allowsNetwork else { return }
         run { .clock(await EnvironmentChecks.clock()) }
     }
 

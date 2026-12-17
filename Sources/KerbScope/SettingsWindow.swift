@@ -4,7 +4,7 @@ import SwiftUI
 
 @MainActor
 final class SettingsWindow {
-    private let window: NSWindow
+    private let window: AppPanel
     private let notifications: AppNotifications
 
     init(notifications: AppNotifications, updates: AppUpdates, onChange: @escaping () -> Void) {
@@ -14,35 +14,17 @@ final class SettingsWindow {
                 .tabItem { Label("Notifications", systemImage: "bell") }
             UpdateSettings(updates: updates)
                 .tabItem { Label("Updates", systemImage: "arrow.triangle.2.circlepath") }
+            ManagementSettings()
+                .tabItem { Label("Management", systemImage: "building.2") }
         }
         .fixedSize()
         .padding(12)
-        let host = NSHostingController(rootView: content)
-        window = PreferencesPanel(contentViewController: host)
-        window.styleMask = [.titled, .closable]
-        window.title = "KerbScope Settings"
-        window.isReleasedWhenClosed = false
-        window.collectionBehavior = [.moveToActiveSpace]
-        window.setContentSize(host.view.fittingSize)
-        window.center()
+        window = AppPanel(title: "KerbScope Settings", content: content)
     }
 
     func show() {
         notifications.refreshAuthorization()
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
-    }
-}
-
-// An accessory app has no main menu to provide the standard Close shortcut.
-private final class PreferencesPanel: NSWindow {
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
-           event.charactersIgnoringModifiers == "w" {
-            performClose(nil)
-            return true
-        }
-        return super.performKeyEquivalent(with: event)
+        window.show()
     }
 }
 
@@ -52,7 +34,7 @@ private struct NotificationSettings: View {
     let onChange: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 Image(nsImage: NSApp.applicationIconImage)
                     .resizable().frame(width: 48, height: 48).accessibilityHidden(true)
@@ -77,6 +59,9 @@ private struct NotificationSettings: View {
             }
 
             group("Needs attention") {
+                option(.platformSignIn, "Checks local sign-in at wake, unlock and every 5 minutes.",
+                       "person.crop.circle.badge.exclamationmark", .indigo)
+                Divider()
                 option(.automaticFailure, "When KerbScope cannot restore the intended ticket.",
                        "exclamationmark.triangle", .orange)
                 Divider()
@@ -152,7 +137,7 @@ private struct NotificationSettings: View {
         .toggleStyle(.switch)
         .accessibilityLabel(kind.title)
         .accessibilityHint(detail)
-        .padding(.vertical, 7)
+        .padding(.vertical, 5)
     }
 
     private func openNotificationSettings() {
@@ -165,16 +150,10 @@ private struct NotificationSettings: View {
 @MainActor
 private struct UpdateSettings: View {
     @ObservedObject var updates: AppUpdates
-    private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
 
     var body: some View {
         VStack(spacing: 20) {
-            VStack(spacing: 5) {
-                Image(nsImage: NSApp.applicationIconImage)
-                    .resizable().frame(width: 76, height: 76).accessibilityHidden(true)
-                Text("KerbScope").font(.title2.bold())
-                Text(version.map { "Version \($0)" } ?? "Development build").foregroundStyle(.secondary)
-            }
+            ProjectHeader(iconSize: 76)
 
             if let message = updates.unavailable {
                 Text(message).multilineTextAlignment(.center)
@@ -210,12 +189,70 @@ private struct UpdateSettings: View {
                 Text("KerbScope checks GitHub daily when automatic checks are on. No ticket or account details are sent.")
                     .multilineTextAlignment(.center).foregroundStyle(.secondary)
             }
-            if let releases = URL(string: "https://github.com/FiraSenax/KerbScope/releases") {
-                Link("View Releases on GitHub", destination: releases)
+            HStack(spacing: 20) {
+                Link("GitHub Repository", destination: Project.repository)
+                Link("Releases", destination: Project.releases)
             }
         }
         .padding(24)
         .frame(width: 470)
         .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+@MainActor
+private struct ManagementSettings: View {
+    @State private var policy = ManagedPolicy.current
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Label("Managed settings", systemImage: "building.2").font(.title2.bold())
+                Spacer()
+                Button("Refresh") { policy = .current }
+            }
+            Text(policy.keys.isEmpty
+                 ? "macOS reports no enforced KerbScope preferences. This Mac may still be enrolled in device management."
+                 : "These rules apply to KerbScope on this Mac. They do not control other apps.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            GroupBox {
+                VStack(spacing: 0) {
+                    row("Switching", policy.readOnly ? "Read-only" : "User choice")
+                    Divider()
+                    row("Preferred realm", policy.preferredRealm == nil ? "User choice" : "Set by organization")
+                    Divider()
+                    row("Automatic switching", policy.automatic.map { $0 ? "Enabled" : "Disabled" } ?? "User choice")
+                    Divider()
+                    row("Check interval", policy.interval.map { "\($0) seconds" } ?? "Adaptive")
+                    Divider()
+                    row("Network checks", policy.allowsNetwork ? "On request" : "Disabled")
+                    Divider()
+                    row("Diagnostic exports", policy.allowsExport ? "On request" : "Disabled")
+                }.padding(.horizontal, 8)
+            }
+            if !policy.invalid.isEmpty {
+                Label("Invalid profile settings", systemImage: "exclamationmark.triangle")
+                    .font(.headline).foregroundStyle(.orange)
+                Text(policy.invalid.map(\.rawValue).sorted().joined(separator: ", "))
+                    .font(.callout.monospaced()).textSelection(.enabled)
+            }
+            Text("Read-only diagnostics pause all switching and sample tickets every 15 seconds. Network restrictions apply to diagnostic checks. Update settings are separate.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(22)
+        .frame(width: 470)
+        .fixedSize(horizontal: false, vertical: true)
+        .onAppear { policy = .current }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            policy = .current
+        }
+    }
+
+    private func row(_ key: String, _ value: String) -> some View {
+        HStack {
+            Text(key).fontWeight(.medium)
+            Spacer()
+            Text(value).foregroundStyle(.secondary)
+        }.padding(.vertical, 10)
     }
 }

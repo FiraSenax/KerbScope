@@ -132,6 +132,10 @@ public struct DiagnosticTimeline: Sendable {
         public let temporary: Bool
         /// Local context only. The support report omits optional check outcomes.
         public let eventDetail: String?
+
+        var isMeasurement: Bool {
+            eventDetail == nil && source != .opened && source != .blocked
+        }
     }
 
     public enum Change: String, Sendable {
@@ -141,13 +145,22 @@ public struct DiagnosticTimeline: Sendable {
     public static let capacity = 80
     public private(set) var entries: [Entry] = []
     private var sequence = 0
+    private var recorder = IncidentRecorder()
+
+    public var incidents: [TicketIncident] { recorder.incidents }
 
     public init() {}
+
+    /// Freeze the preceding sample at notification time, before a queued read can replace it.
+    public mutating func noteEnvironment(_ source: ObservationSource, session: TicketSession, at date: Date) {
+        guard session.readOnly else { recorder = IncidentRecorder(); return }
+        recorder.begin(source, at: date, nextEntry: sequence + 1)
+    }
 
     /// Compare short-lived live snapshots. Only the kind of change is retained.
     public mutating func record(_ source: ObservationSource, tickets: [Credential]?, previous: [Credential]?,
                                 session: TicketSession, at date: Date, running: Int? = nil,
-                                inconsistent: Bool = false) {
+                                inconsistent: Bool = false, startedAt: Date? = nil) {
         let snapshot = DiagnosticSnapshot(tickets: tickets, preferred: session.preferred,
                                           at: date, inconsistent: inconsistent)
         let old = previous?.first(where: \.isDefault)
@@ -160,7 +173,11 @@ public struct DiagnosticTimeline: Sendable {
                 change = .renewal
             }
         }
-        if source == .poll, change == nil, let last = entries.last, last.snapshot == snapshot,
+        // Even a coalesced poll is fresh evidence for a subsequent incident.
+        if session.readOnly {
+            recorder.read(snapshot, source: source, started: startedAt ?? date, finished: date)
+        }
+        if source == .poll, change == nil, let last = entries.last, last.isMeasurement, last.snapshot == snapshot,
            last.running == running, last.readOnly == session.readOnly, last.automatic == session.automatic,
            last.temporary == (session.temporary != nil) { return }
         append(source, snapshot: snapshot, change: change, session: session, at: date, running: running)
@@ -208,6 +225,13 @@ public struct DiagnosticTimeline: Sendable {
     /// Event time is independent of the last ticket sample. Avoid retaining the session itself.
     public mutating func note(_ event: Event, session: TicketSession, at date: Date, running: Int) {
         let (source, detail) = event.description
+        if session.readOnly {
+            switch event {
+            case .problem: recorder.mark(at: date, nextEntry: sequence + 1)
+            case .inactive, .sleep: recorder.suspend()
+            case .sso, .dns, .clock: break
+            }
+        }
         let snapshot = entries.last?.snapshot ?? DiagnosticSnapshot(tickets: nil, preferred: nil, at: date)
         append(source, snapshot: snapshot, change: nil, session: session, at: date,
                running: running, detail: detail)
@@ -215,29 +239,37 @@ public struct DiagnosticTimeline: Sendable {
 
     private mutating func append(_ source: ObservationSource, snapshot: DiagnosticSnapshot, change: Change?,
                                  session: TicketSession, at date: Date, running: Int?, detail: String? = nil) {
+        if !session.readOnly { recorder = IncidentRecorder() }
         sequence += 1
         entries.append(Entry(id: sequence, date: date, source: source, snapshot: snapshot, change: change,
                              running: running, readOnly: session.readOnly, automatic: session.automatic,
                              temporary: session.temporary != nil, eventDetail: detail))
         if entries.count > Self.capacity { entries.removeFirst(entries.count - Self.capacity) }
+        if let first = entries.first { recorder.trim(before: first.id) }
     }
 
     public var supportReport: String {
-        var lines = ["KerbScope | Local Kerberos diagnostics", "Counts are valid/total. Times are relative to the first sample.",
+        Self.reportLines(entries[...]).joined(separator: "\n")
+    }
+
+    static func reportLines(_ entries: ArraySlice<Entry>) -> [String] {
+        var lines = ["KerbScope | Local Kerberos diagnostics", "Counts are valid/total. Times are relative to the first event.",
                      "Other includes all non-Entra realms. Client sign-in and service tickets are unverified."]
-        guard let first = entries.first else { return (lines + ["No observations."]).joined(separator: "\n") }
+        guard let first = entries.first else { return lines + ["No observations."] }
         for item in entries {
-            let elapsed = max(0, Int(item.date.timeIntervalSince(first.date)))
+            let seconds = item.date.timeIntervalSince(first.date)
+            let offset = seconds >= 0 ? Int(exactly: seconds.rounded(.towardZero)) : nil
+            let elapsed = offset.map { "+\($0)s" } ?? "Time unavailable"
             var tags = [item.source.rawValue]
             if let change = item.change { tags.append(change.rawValue) }
             if item.readOnly { tags.append("read-only") }
             if item.automatic { tags.append("auto configured") }
             if item.temporary { tags.append("temporary configured") }
             if let count = item.running { tags.append("running clients \(count)") }
-            let observation = item.eventDetail == nil ? item.snapshot.summary : "Event only"
-            lines.append("+\(elapsed)s | \(tags.joined(separator: " / ")) | \(observation)")
+            let observation = item.isMeasurement ? item.snapshot.summary : "Event only"
+            lines.append("\(elapsed) | \(tags.joined(separator: " / ")) | \(observation)")
         }
-        if let latest = entries.last(where: { $0.eventDetail == nil }) { lines.append(latest.snapshot.finding.guidance) }
-        return lines.joined(separator: "\n")
+        if let latest = entries.last(where: \.isMeasurement) { lines.append(latest.snapshot.finding.guidance) }
+        return lines
     }
 }

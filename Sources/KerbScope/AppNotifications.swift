@@ -23,6 +23,9 @@ final class AppNotifications: NSObject, ObservableObject, UNUserNotificationCent
     private var askOnOptIn = false
     private var updating = false
     private var needsUpdate = false
+    private var platformTask: Task<Void, Never>?
+    private var platformAlerts = PlatformAlerts()
+    private var platformAlertActive = false
 
     func isEnabled(_ kind: NotificationKind) -> Bool {
         defaults.bool(forKey: kind.preferenceKey)
@@ -40,7 +43,42 @@ final class AppNotifications: NSObject, ObservableObject, UNUserNotificationCent
             pending.removeAll { $0.identifier == kind.identifier }
             cancel([kind.identifier])
         }
+        if kind == .platformSignIn {
+            platformAlerts = PlatformAlerts()
+            platformAlertActive = false
+            monitorPlatformSSO()
+        }
         refreshAuthorization()
+    }
+
+    // Opt-in only. Keep the two decision signals, never retain a status report or identity.
+    func monitorPlatformSSO(suspended: Bool = false) {
+        platformTask?.cancel()
+        platformTask = nil
+        guard !suspended, isEnabled(.platformSignIn) else { return }
+        platformTask = Task { [weak self] in
+            while !Task.isCancelled, self?.isEnabled(.platformSignIn) == true {
+                let (health, required) = await Task.detached(priority: .utility) {
+                    let status = PlatformSSOStatus.read()
+                    return (status.health, status.requiresUserSignIn)
+                }.value
+                guard !Task.isCancelled, self?.isEnabled(.platformSignIn) == true else { return }
+                self?.receivePlatformState(health, required: required)
+                do { try await Task.sleep(for: .seconds(300)) } catch { return }
+            }
+        }
+    }
+
+    private func receivePlatformState(_ health: PlatformSSOStatus.Health, required: Bool) {
+        if let kind = platformAlerts.observe(health: health, requiresSignIn: required) {
+            platformAlertActive = true
+            post(kind)
+        } else if health == .current, platformAlertActive {
+            platformAlertActive = false
+            let id = NotificationKind.platformSignIn.identifier
+            pending.removeAll { $0.identifier == id }
+            cancel([id])
+        }
     }
 
     func post(_ kind: NotificationKind) {
@@ -68,9 +106,17 @@ final class AppNotifications: NSObject, ObservableObject, UNUserNotificationCent
         refreshAuthorization()
     }
 
+    private func discardUndelivered() {
+        if pending.contains(where: { $0.identifier == NotificationKind.platformSignIn.identifier }) {
+            platformAlerts = PlatformAlerts()
+            platformAlertActive = false
+        }
+        pending.removeAll()
+    }
+
     func refreshAuthorization() {
         guard let center else {
-            pending.removeAll()
+            discardUndelivered()
             statusMessage = "Open KerbScope.app to enable notifications."
             return
         }
@@ -87,12 +133,12 @@ final class AppNotifications: NSObject, ObservableObject, UNUserNotificationCent
                     allowed = try await canNotify(in: center)
                 } catch {
                     guard !needsUpdate else { continue }
-                    pending.removeAll()
+                    discardUndelivered()
                     statusMessage = "Could not request notification permission."
                     continue
                 }
                 guard !needsUpdate else { continue }
-                if !allowed { pending.removeAll() }
+                if !allowed { discardUndelivered() }
                 do {
                     try await reconcile(allowed ? target : nil, in: center)
                 } catch {
@@ -105,6 +151,10 @@ final class AppNotifications: NSObject, ObservableObject, UNUserNotificationCent
                         // The user may have disabled this alert while add() was in flight.
                         if !shouldPresent(request.identifier) { cancel([request.identifier]) }
                     } catch {
+                        if request.identifier == NotificationKind.platformSignIn.identifier {
+                            platformAlerts = PlatformAlerts()
+                            platformAlertActive = false
+                        }
                         statusMessage = "Could not send a notification."
                     }
                 }
@@ -159,6 +209,7 @@ final class AppNotifications: NSObject, ObservableObject, UNUserNotificationCent
 
     private func shouldPresent(_ id: String) -> Bool {
         if id == testID { return true }
+        if id == NotificationKind.platformSignIn.identifier { return platformAlertActive && isEnabled(.platformSignIn) }
         if let target, target.identifier == id {
             return isEnabled(.expiry) && target.expires > Date()
         }

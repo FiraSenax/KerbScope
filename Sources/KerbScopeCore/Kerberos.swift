@@ -64,12 +64,13 @@ public struct Credential: Equatable, Sendable {
 /// These messages are also used by the CLI and the menu bar. Keep all process
 /// output, principals, realms and cache identifiers out of the error itself.
 public enum KerberosError: Error, LocalizedError, Equatable, Sendable {
-    case readFailed, switchFailed, timedOut, outputTooLarge, invalidSnapshot
+    case readFailed, switchFailed, timedOut, outputTooLarge, invalidSnapshot, managed
     case invalidRealm, noTickets, preferredMissing, preferredExpired, ambiguousRealm, notConfirmed
 
     public var errorDescription: String? {
         switch self {
         case .readFailed: return "Could not read the Kerberos ticket list."
+        case .managed: return "Managed settings prevent this change. Check Settings → Management."
         case .switchFailed: return "Could not switch the default ticket."
         case .timedOut: return "Kerberos did not respond in time. Check the current default."
         case .outputTooLarge: return "Kerberos returned too much data to verify the result."
@@ -154,6 +155,7 @@ public enum Kerberos {
     /// Make the given credential cache the default one.
     public static func setDefault(_ c: Credential) throws {
         guard c.hasIdentity, c.isValid(at: Date()) else { throw KerberosError.invalidSnapshot }
+        guard ManagedPolicy.current.permitsSelection(in: c.realm) else { throw KerberosError.managed }
         _ = try KerberosCommand.select(c.cacheName).run()
     }
 

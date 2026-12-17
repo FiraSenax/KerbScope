@@ -27,8 +27,8 @@ compare the ticket state before and after the reconnect.
 1. Choose **Start Read-Only Diagnostics…** to pause ticket switching.
 2. While sign-in works, choose **Compare → Save Reference**.
 3. Reconnect to the VPN. If sign-in fails, click **Mark Problem** or press **⌃⌥⌘M**.
-4. Check **Timeline** for network and ticket changes. Open **Compare** to see
-   whether the default ticket changed.
+4. Open **Incidents** to compare the default ticket before and after the
+   reconnect. Check **Timeline** for nearby network and application events.
 
 Closing the window keeps switching paused. Choose **Resume Switching…** when
 you’re done.
