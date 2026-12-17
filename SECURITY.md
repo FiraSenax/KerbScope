@@ -28,8 +28,11 @@ The updater requires a signed KerbScope feed and a newer version.
 Stable is the default channel. With [Release Candidates](docs/usage.md#try-a-release-candidate)
 enabled, KerbScope also queries GitHub's public releases API for the most
 recent 30 releases. The app builds a feed URL from a valid candidate tag and
-requires the signed feed to identify the RC channel. If discovery fails or a
-final version supersedes the candidate, it uses the usual stable feed.
+requires the signed feed to identify the RC channel. A valid list with no
+newer candidate or a superseding final release selects the stable feed.
+Starting with 0.7.0-rc.3, KerbScope makes up to two retries after a
+temporary failure. If the list remains unavailable or is invalid, KerbScope
+reports the failure and stops that check.
 The releases API cannot supply a new signing key or choose a download host.
 Feed signature failures never expire. Recovery requires a trusted manual
 installation if the signing key is lost.

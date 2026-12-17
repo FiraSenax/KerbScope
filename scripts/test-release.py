@@ -129,7 +129,8 @@ esac
     def test_release_notes(self):
         script = ROOT / "scripts/release-notes.sh"
         for version, archive in (("v0.4.0", "KerbSwitch.dmg"), ("v0.6.0", "KerbScope.dmg"),
-                                 ("v0.7.0-rc.1", "KerbScope.dmg"), ("v0.7.0-rc.2", "KerbScope.dmg")):
+                                 ("v0.7.0-rc.1", "KerbScope.dmg"), ("v0.7.0-rc.2", "KerbScope.dmg"),
+                                 ("v0.7.0-rc.3", "KerbScope.dmg")):
             notes = subprocess.check_output([script, version], text=True)  # nosec B603 # Fixed local release notes.
             self.assertIn(archive, notes)
             self.assertIn("Intel", notes)

@@ -190,12 +190,17 @@ private struct UpdateSettings: View {
                         Label("Updates pause during read-only diagnostics.", systemImage: "pause.circle")
                     } else if updates.hasReminder {
                         Label("An update is available.", systemImage: "arrow.down.circle.fill")
+                    } else if updates.discoveryFailed {
+                        Label("Couldn’t check release candidates. Try again.", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.orange)
                     }
                     Button(updates.checkTitle, action: updates.check)
                         .disabled(!updates.canCheck)
-                    Text(updates.lastCheck.map { "Last checked " + $0.formatted(date: .abbreviated, time: .shortened) }
-                         ?? "No checks yet")
-                        .foregroundStyle(.secondary).font(.callout)
+                    if !updates.discoveryFailed {
+                        Text(updates.lastCheck.map { "Last checked " + $0.formatted(date: .abbreviated, time: .shortened) }
+                             ?? "No checks yet")
+                            .foregroundStyle(.secondary).font(.callout)
+                    }
                 }
                 Text("KerbScope checks GitHub daily when automatic checks are on. No ticket or account details are sent.")
                     .multilineTextAlignment(.center).foregroundStyle(.secondary)

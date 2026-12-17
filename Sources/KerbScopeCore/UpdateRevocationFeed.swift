@@ -16,34 +16,72 @@ public enum UpdateRevocationFeed {
     }
 
     public static func fetch() async -> Data? {
-        await fetch(source, limit: UpdateRevocations.byteLimit)
+        try? await fetch(source, limit: UpdateRevocations.byteLimit)
     }
 
     /// Discovery only. Sparkle must still authenticate the selected feed and its archive.
-    public static func candidateFeed(current: String, enabled: Bool) async -> URL? {
-        guard enabled, let data = await fetch(
-            "https://api.github.com/repos/FiraSenax/KerbScope/releases?per_page=30",
-            limit: UpdatePolicy.releaseListByteLimit
-        ) else { return nil }
-        return UpdatePolicy.candidateFeed(from: data, current: current)
+    public static func candidateFeed(current: String, enabled: Bool) async throws -> URL? {
+        try await candidateFeed(current: current, enabled: enabled, load: {
+            try await fetch("https://api.github.com/repos/FiraSenax/KerbScope/releases?per_page=30",
+                            limit: UpdatePolicy.releaseListByteLimit)
+        }, sleep: { try await Task.sleep(for: $0) })
     }
 
-    private static func fetch(_ source: String, limit: Int) async -> Data? {
-        guard !Task.isCancelled, let url = URL(string: source) else { return nil }
+    static func candidateFeed(current: String, enabled: Bool, load: () async throws -> Data,
+                              sleep: (Duration) async throws -> Void) async throws -> URL? {
+        guard enabled else { return nil }
+        var delays = [Duration.seconds(1), .seconds(2)].makeIterator()
+        while true {
+            try Task.checkCancellation()
+            let data: Data
+            do { data = try await load() }
+            catch {
+                try Task.checkCancellation()
+                guard transient(error), let delay = delays.next() else { throw error }
+                try await sleep(delay)
+                continue
+            }
+            try Task.checkCancellation()
+            return try UpdatePolicy.candidateFeed(from: data, current: current)
+        }
+    }
+
+    struct HTTPFailure: Error {
+        let statusCode: Int
+        let hasRetryAfter: Bool
+    }
+
+    private static func transient(_ error: Error) -> Bool {
+        if let http = error as? HTTPFailure {
+            // Leave rate limits and explicit retry times to a later check.
+            guard !http.hasRetryAfter else { return false }
+            return http.statusCode == 408 || (500...599).contains(http.statusCode)
+        }
+        guard let urlError = error as? URLError else { return false }
+        return [.timedOut, .networkConnectionLost, .cannotFindHost, .cannotConnectToHost,
+                .dnsLookupFailed, .notConnectedToInternet].contains(urlError.code)
+    }
+
+    private static func fetch(_ source: String, limit: Int) async throws -> Data {
+        try Task.checkCancellation()
+        guard let url = URL(string: source) else { throw URLError(.badURL) }
         let session = URLSession(configuration: configuration(), delegate: PublicOnly(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
-        do {
-            let (bytes, response) = try await session.bytes(from: url)
-            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-                  http.url?.absoluteString == source,
-                  http.expectedContentLength < limit else { return nil }
-            var data = Data()
-            for try await byte in bytes {
-                guard !Task.isCancelled, data.count + 1 < limit else { return nil }
-                data.append(byte)
-            }
-            return data
-        } catch { return nil }
+        let (bytes, response) = try await session.bytes(from: url)
+        guard let http = response as? HTTPURLResponse, http.url?.absoluteString == source else {
+            throw URLError(.badServerResponse)
+        }
+        guard http.statusCode == 200 else {
+            throw HTTPFailure(statusCode: http.statusCode, hasRetryAfter: http.value(forHTTPHeaderField: "Retry-After") != nil)
+        }
+        guard http.expectedContentLength < limit else { throw URLError(.dataLengthExceedsMaximum) }
+        var data = Data()
+        for try await byte in bytes {
+            try Task.checkCancellation()
+            guard data.count + 1 < limit else { throw URLError(.dataLengthExceedsMaximum) }
+            data.append(byte)
+        }
+        return data
     }
 
     // Reject redirects and both session- and task-level client authentication,
