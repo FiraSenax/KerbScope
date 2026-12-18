@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 source scripts/release-version.sh
-VERSION="${1-0.7.0}"
+VERSION="${1-0.7.1}"
 BUNDLE_ID="${BUNDLE_ID:-io.github.kerbswitch}"
 commit="${GITHUB_SHA:-$(git rev-parse HEAD)}"
 [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid source commit" >&2; exit 1; }

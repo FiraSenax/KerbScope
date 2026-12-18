@@ -22,6 +22,7 @@ final class PlatformSSOWindow: NSWindow {
     }
 
     func show() {
+        model.startListening()
         NSApp.activate(ignoringOtherApps: true)
         makeKeyAndOrderFront(nil)
         if model.snapshot == nil { model.refresh() }
@@ -56,13 +57,54 @@ final class PlatformSSOWindow: NSWindow {
 }
 
 @MainActor
-private final class PlatformSSOModel: ObservableObject {
+private final class PlatformSSOModel: NSObject, ObservableObject {
     @Published private(set) var snapshot: (status: PlatformSSOStatus, date: Date)?
     @Published private(set) var reading = false
     @Published private(set) var history = PlatformSSOHistory()
     @Published private(set) var settingsUnavailable = false
     @Published private(set) var returnCheck = PlatformSSOReturnCheck()
+    @Published private(set) var review: PasswordReview?
+    @Published private(set) var hint: (signal: PasswordSignal, date: Date)?
+    @Published var resetTime: Date?
+    private var readingStarted = Date.distantPast
+    private var listening = false
     private var request: Task<Void, Never>?
+
+    func startListening() {
+        guard !listening else { return }
+        listening = true
+        for signal in PasswordSignal.allCases {
+            DistributedNotificationCenter.default().addObserver(self, selector: #selector(observeSignal(_:)),
+                name: Notification.Name(signal.rawValue), object: nil, suspensionBehavior: .drop)
+        }
+    }
+
+    @objc private func observeSignal(_ notification: Notification) {
+        // An untrusted sender can only suggest a time. Never replace a chosen marker.
+        guard listening, review == nil, hint == nil, resetTime == nil,
+              let signal = PasswordSignal(rawValue: notification.name.rawValue) else { return }
+        hint = (signal, Date())
+    }
+
+    func compare(at date: Date, minutePrecision: Bool = false, signal: PasswordSignal? = nil) {
+        guard !reading, let snapshot,
+              let marker = PasswordReview(at: date, minutePrecision: minutePrecision, signal: signal,
+                                          previous: snapshot.status, checkedAt: snapshot.date, now: Date()) else { return }
+        clearReview()
+        review = marker
+        refresh()
+    }
+
+    var comparison: PasswordReview.Comparison? {
+        guard let snapshot, !reading else { return nil }
+        return review?.compare(snapshot.status, startedAt: readingStarted)
+    }
+
+    func clearReview() {
+        review = nil
+        hint = nil
+        resetTime = nil
+    }
 
     func openUsersAndGroups() {
         guard !reading, snapshot != nil else { return }
@@ -84,8 +126,9 @@ private final class PlatformSSOModel: ObservableObject {
         settingsUnavailable = false
         guard !reading else { return }
         reading = true
+        readingStarted = Date()
         request = Task {
-            let status = await Task.detached(priority: .userInitiated) { PlatformSSOStatus.read() }.value
+            let status = await Task.detached(priority: .userInitiated) { PlatformSSOStatus.read(checkTickets: true) }.value
             // A previous read might finish after close and reopen.
             guard !Task.isCancelled else { return }
             let date = Date()
@@ -97,6 +140,10 @@ private final class PlatformSSOModel: ObservableObject {
     }
 
     func clear() {
+        listening = false
+        DistributedNotificationCenter.default().removeObserver(self)
+        clearReview()
+        readingStarted = .distantPast
         _ = returnCheck.handle(.cancel)
         request?.cancel()
         request = nil
@@ -135,9 +182,13 @@ private struct PlatformSSOView: View {
             Divider()
             GeometryReader { area in
                 ScrollView {
-                    if let status = model.snapshot?.status {
+                    if let (status, date) = model.snapshot {
                         VStack(alignment: .leading, spacing: 16) {
                             summary(status)
+                            passwordReview
+                            if let mapping = status.ticketMapping {
+                                PlatformTicketsView(mapping: mapping, date: date)
+                            }
                             renewal(status)
                             history
                             section("Session", symbol: "clock", fields: status.session)
@@ -159,6 +210,77 @@ private struct PlatformSSOView: View {
                 .padding(.horizontal, 20).padding(.vertical, 12)
         }
         .textSelection(.disabled)
+    }
+
+    private var passwordReview: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let review = model.review {
+                HStack {
+                    Label("Changes since the marker", systemImage: "clock.arrow.circlepath").font(.headline)
+                    Spacer()
+                    Button("Clear", action: model.clearReview)
+                }
+                Text("\(review.signal?.description ?? "Password reset") · \(review.date.formatted(date: .abbreviated, time: .standard))")
+                Text(review.signal == nil ? "User-marked time" : "Unverified signal received by this Mac")
+                    .font(.callout).foregroundStyle(.secondary)
+                if let result = model.comparison {
+                    GroupBox {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 6) {
+                                GridRow {
+                                    Text("Last login")
+                                    Text(result.login.rawValue).fontWeight(.medium)
+                                }
+                                GridRow {
+                                    Text("Token received")
+                                    Text(result.receipt.rawValue).fontWeight(.medium)
+                                }
+                            }
+                            Divider()
+                            ForEach(result.changes, id: \.self) { Text($0) }
+                            Text(result.guidance).font(.callout).foregroundStyle(.secondary)
+                        }
+                        .padding(6)
+                    }
+                }
+            } else {
+                if let hint = model.hint {
+                    Label("Unverified signal · \(hint.signal.description)", systemImage: "info.circle")
+                    HStack {
+                        Text(hint.date, style: .time)
+                        Button("Compare since signal") { model.compare(at: hint.date, signal: hint.signal) }
+                            .disabled(model.reading)
+                        Button("Dismiss", action: model.clearReview)
+                    }
+                }
+                if let time = Binding($model.resetTime) {
+                    DatePicker("Reset time", selection: time, in: ...Date(), displayedComponents: [.date, .hourAndMinute])
+                    HStack {
+                        Button("Compare") {
+                            if let minute = Calendar.current.dateInterval(of: .minute, for: time.wrappedValue) {
+                                model.compare(at: minute.start, minutePrecision: true)
+                            }
+                        }
+                        .disabled(model.reading)
+                        Button("Cancel") { model.resetTime = nil }
+                    }
+                } else {
+                    HStack {
+                        Label("Password reset", systemImage: "key").font(.headline)
+                        Spacer()
+                        Button("Mark Now") { model.compare(at: Date()) }
+                        Button("Earlier Reset…") {
+                            model.clearReview()
+                            model.resetTime = Date()
+                        }
+                    }
+                    .disabled(model.reading)
+                }
+                Text("Mark the reset time to compare sign-in and ticket changes. Your password stays unchanged.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func renewal(_ status: PlatformSSOStatus) -> some View {
@@ -220,7 +342,7 @@ private struct PlatformSSOView: View {
     private func summary(_ status: PlatformSSOStatus) -> some View {
         let state: (title: String, symbol: String, color: Color)
         switch status.health {
-        case .current: state = ("Current", "checkmark.circle.fill", .green)
+        case .current: state = ("SSO session current", "checkmark.circle.fill", .green)
         case .attention: state = ("Needs attention", "exclamationmark.triangle.fill", .orange)
         case .unconfigured: state = ("No configuration reported", "info.circle.fill", .secondary)
         case .unknown: state = ("Status unknown", "questionmark.circle.fill", .secondary)
