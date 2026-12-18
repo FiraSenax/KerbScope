@@ -57,7 +57,8 @@ import Testing
     @Test func signInSuppressedDuringDeliveryRequiresFreshEvidenceAfterQuietHours() throws {
         var alerts = PlatformAlerts()
         #expect(alerts.observe(health: .attention, requiresSignIn: true, threshold: 2) == nil)
-        let event = try #require(alerts.observe(health: .attention, requiresSignIn: true, threshold: 2))
+        let observation = alerts.observe(health: .attention, requiresSignIn: true, threshold: 2)
+        let event = try #require(observation)
         alerts.discarded(NotificationKind.preferredSwitch.identifier)
         #expect(alerts.active)
         // Quiet hours begin while macOS is requesting notification permission.
