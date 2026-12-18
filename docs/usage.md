@@ -72,7 +72,8 @@ application-triggered changes in KerbScope. **Closing the window keeps the
 pause in effect**, including on the next launch. Use **Resume Switching…**
 to reapply your preferences and any pending temporary return.
 If management blocks switching, choose **End Diagnostics…** to leave the
-session and resume update checks. The management restriction stays active.
+session. Switching stays disabled. In-app update checks can resume if
+your organization allows them.
 
 <img src="diagnostics.png" width="720" alt="Example with simulated data. Both tickets are valid, but Entra is the default instead of the preferred realm.">
 
@@ -170,6 +171,9 @@ results. The separate Platform SSO window offers more detail.
   Review the entire JSON document before saving. Version 1 uses relative
   offsets and ticket categories. The file is unencrypted and saved locally
   under a new name. Share it through an approved channel only.
+- An organization can disable export or limit both formats to the latest
+  read-only finding and a suggested next step. This also applies to CLI
+  diagnostic reports.
 
 Opening the menu displays the last completed observation. **Check Again** is
 a fresh read. Other software can still change the default. For the earliest
@@ -188,7 +192,10 @@ Both commands make one read and exit without starting the menu app or
 running a switch. The optional argument compares a realm without storing
 it. Exit 0 means the list was read, even if it is empty. Exit 1 indicates
 an unreadable or inconsistent list. The report never echoes the argument.
+Managed export restrictions can also cause exit 1.
 
+- `--policy` prints a [managed settings summary](management.md#verify-the-profile)
+  as JSON without reading tickets. It requires 0.7.0-rc.4 or later.
 - `--read-only` starts the menu app with switching paused before the first
   observation. If it is already open, use the menu to pause it.
 - `--ensure CORP.EXAMPLE.COM` can change the default. Exit 0 requires a
@@ -232,6 +239,10 @@ through your SSO provider or Ticket Viewer. KerbScope never requests a password.
 Renewing a Kerberos ticket and refreshing Platform SSO are separate actions.
 
 ## Open an application with a checked ticket
+
+Starting with 0.7.0-rc.4, your organization can limit which applications
+KerbScope opens for each realm. Check **Settings… → Management** if an
+application is unavailable for your preferred realm.
 
 1. Set the preferred realm for the service and open **Applications**.
 2. Choose Safari, Google Chrome, Microsoft Edge, Firefox, Windows App or
@@ -294,7 +305,10 @@ launch. It must be running to switch tickets.
 
 Open **Settings…** in the menu bar and enable the alerts you want. New
 alerts are off by default. Upgrading preserves your expiry setting, which is also
-available as **Warn 10 minutes before expiry** in the main menu.
+available in the main menu. The default lead time is ten minutes.
+Your organization can change this interval, set quiet hours per event or
+disable all alerts. Check **Settings… → Management** for local quiet hours
+and the required number of consecutive Platform SSO expiry reports.
 
 Use **Send Test Notification** to check delivery without changing tickets
 or alert preferences. macOS can ask for permission on the first test or
@@ -303,13 +317,13 @@ Settings** to allow notifications for KerbScope.
 
 | Alert | When it appears |
 | --- | --- |
-| Kerberos ticket expiring soon | Ten minutes before the valid default ticket expires, or immediately if less time remains. Switching or renewing updates the pending warning. |
+| Kerberos ticket expiring soon | At the configured interval before the valid default ticket expires, or immediately if less time remains. Switching or renewing updates the pending warning. |
 | Preferred ticket selected | After KerbScope verifies a change to the preferred non-Entra ticket, including before an application launch. |
 | Microsoft Entra became the default | When a check detects a change from another realm to Entra outside KerbScope, even if automatic switching immediately corrects it. The first observation establishes a baseline. |
 | Automatic switch failed | Once per problem, including a missing, expired or ambiguous target or a switch that could not be verified. Recovery resets the alert. |
 | Temporary switch ended | When a temporary selection ends, including early returns. The previous ticket may be unavailable. |
 | Application launch blocked | When an application or ticket check fails, or macOS cannot open the app. Cancelling the app picker or the running-client warning stays silent. |
-| Platform SSO session expired | After a consistent local report confirms expiry. Checks run on opt-in, at launch, on wake and session activation, and every five minutes. A confirmed recovery re-arms the alert. |
+| Platform SSO session expired | After one report confirms expiry, or after the number of consecutive confirmations your organization requires. Checks run on opt-in, at launch, on wake and session activation, and every five minutes. A confirmed recovery re-arms the alert. |
 
 Alerts are local and omit account names, realm names, cache identifiers
 and command output. Event alerts require KerbScope to be running. The launch alert keeps your previous notification setting for SAP GUI.
@@ -320,6 +334,8 @@ KerbScope checks your selected channel daily. Review the update before installin
 or opt into **Download and install on quit** under **Settings… → Updates**.
 You can turn off scheduled checks or use **Check for Updates…** in the menu.
 Read-only diagnostics pause new checks and postpone relaunches.
+On managed Macs, **Settings… → Management** shows whether the channel
+is fixed or your organization distributes updates through Intune.
 
 ### Try a release candidate
 

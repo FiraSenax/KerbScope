@@ -42,12 +42,12 @@ public struct TicketSession: Sendable, Equatable {
     public func renewalPlan(in tickets: [Credential], at date: Date) throws -> LaunchRenewal {
         guard !readOnly else { throw Issue.readOnly }
         guard temporary == nil else { throw Issue.temporaryConflict }
-        guard management?.readOnly != true, management?.allowsNetwork != false else { throw KerberosError.managed }
+        guard management?.allowsTicketRenewal != false else { throw KerberosError.managed }
         guard Credential.isConsistentSnapshot(tickets) else { throw KerberosError.invalidSnapshot }
         let current = tickets.first(where: \.isDefault)
         guard let ticket = try launchTarget(in: tickets, at: date) ?? current,
               TicketRenewal.supportsRenewal(ticket, at: date) else { throw Issue.unavailable }
-        guard management?.permitsSelection(in: ticket.realm) != false else { throw KerberosError.managed }
+        guard management?.permitsRenewal(in: ticket.realm) != false else { throw KerberosError.managed }
         return LaunchRenewal(ticket: ticket, session: self, otherDefault: ticket.isDefault ? nil : current)
     }
 
@@ -75,7 +75,7 @@ public struct TicketSession: Sendable, Equatable {
     }
 
     /// Keep observations and corrections distinct, including on an unsuccessful verification.
-    public func run(_ request: Request,
+    public func run(_ request: Request, launchBundleID: String? = nil,
                     list: () throws -> [Credential] = Kerberos.list,
                     setDefault: (Credential) throws -> Void = Kerberos.setDefault,
                     now: () -> Date = Date.init) -> Result {
@@ -100,11 +100,15 @@ public struct TicketSession: Sendable, Equatable {
             switch request {
             case .observe: return result
             case .launch:
+                try checkApplication(launchBundleID)
                 target = try launchTarget(in: tickets, at: date)
+                try checkApplication(launchBundleID, realm: (target ?? tickets.first(where: \.isDefault))?.realm)
             case let .launchRenewed(plan, expiry):
+                try checkApplication(launchBundleID)
                 guard plan.session == self, let original = plan.ticket.expires, expiry > original,
                       let renewed = plan.match(in: tickets, at: date), renewed.expires == expiry
                 else { throw Issue.unavailable }
+                try checkApplication(launchBundleID, realm: renewed.realm)
                 target = renewed.isDefault ? nil : renewed
             case let .select(selected, minutes):
                 guard management?.permitsSelection(in: selected.realm) != false,
@@ -177,6 +181,43 @@ public struct TicketSession: Sendable, Equatable {
 
     public func plan(_ tickets: [Credential], at date: Date) -> SwitchPlan {
         SwitchPlan.evaluate(tickets, preferredRealm: preferred, autoSwitch: automatic, temporary: temporary, now: date)
+    }
+
+    /// Signature verification may suspend for a long time. Always observe the default
+    /// after that work, including when a renewal already verified the ticket once.
+    @MainActor
+    public func verifiedLaunchURL(bundleID: String, ticket: Credential, renewedUntil: Date?,
+                                  verify: () async throws -> URL,
+                                  observe: () async -> Result,
+                                  now: () -> Date = Date.init) async throws -> URL {
+        try checkApplication(bundleID, realm: ticket.realm)
+        let url = try await verify()
+        let final = await observe()
+        if let issue = final.issue { throw issue }
+        let date = now()
+        guard !readOnly, final.session == self,
+              management?.permitsSelection(in: ticket.realm) != false,
+              preferred?.caseInsensitiveCompare(ticket.realm) == .orderedSame,
+              temporary.map({ $0.expiresAt > date }) ?? true,
+              let current = final.current, ticket.isConfirmedDefault(in: current, at: date),
+              let active = current.first(where: \.isDefault)
+        else { throw KerberosError.notConfirmed }
+        try checkApplication(bundleID, realm: active.realm)
+        if let renewedUntil {
+            guard management?.permitsRenewal(in: ticket.realm) != false, temporary == nil,
+                  active.expires == renewedUntil
+            else { throw KerberosError.notConfirmed }
+        }
+        return url
+    }
+
+    private func checkApplication(_ bundleID: String?, realm: String? = nil) throws {
+        guard let management, management.allowedApplications != nil else { return }
+        guard let bundleID, let preferred,
+              management.permitsApplication(bundleID: bundleID, realm: preferred),
+              management.permitsApplication(bundleID: bundleID, realm: realm ?? preferred) else {
+            throw KerberosError.managed
+        }
     }
 
     private func launchTarget(in tickets: [Credential], at date: Date) throws -> Credential? {

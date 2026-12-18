@@ -39,13 +39,28 @@ public enum NotificationKind: String, CaseIterable, Sendable {
 
 /// One local alert per confirmed incident. An unreadable or ambiguous sample is not recovery.
 public struct PlatformAlerts: Sendable {
-    private var notified = false
+    public private(set) var active = false
+    private var consecutiveFailures = 0
     public init() {}
 
-    public mutating func observe(health: PlatformSSOStatus.Health, requiresSignIn: Bool) -> NotificationKind? {
-        if health == .current { notified = false }
-        guard health == .attention, requiresSignIn, !notified else { return nil }
-        notified = true
+    /// An alert can be suppressed between the confirming sample and delivery.
+    /// Keep the evidence, but require a new observation before trying again.
+    public mutating func discarded(_ identifier: String) {
+        if identifier == NotificationKind.platformSignIn.identifier { active = false }
+    }
+
+    public mutating func observe(health: PlatformSSOStatus.Health, requiresSignIn: Bool,
+                                 threshold: Int = 1, quiet: Bool = false) -> NotificationKind? {
+        if health == .current { active = false }
+        guard health == .attention, requiresSignIn, !active, (1...12).contains(threshold) else {
+            consecutiveFailures = 0
+            return nil
+        }
+        consecutiveFailures = min(consecutiveFailures + 1, threshold)
+        // A quiet interval never queues a stale sign-in request. A fresh reading
+        // must still confirm expiry once the interval ends.
+        guard consecutiveFailures == threshold, !quiet else { return nil }
+        active = true
         return .platformSignIn
     }
 }

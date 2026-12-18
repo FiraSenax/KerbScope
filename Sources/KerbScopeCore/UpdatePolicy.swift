@@ -14,6 +14,7 @@ public struct UpdatePreflight {
     private var refreshedAt: Date?
     private var result: Discovery?
     private var backgroundPending = false
+    private var waitingForSessionEnd = false
     public private(set) var manualPending = false
     public var pending: Bool { manualPending || backgroundPending }
     public var failed: Bool { result == .failed }
@@ -29,6 +30,17 @@ public struct UpdatePreflight {
     public mutating func deferManualCheck() {
         manualPending = true
         backgroundPending = false
+    }
+
+    /// Ticket work may begin during either Sparkle's asynchronous installer
+    /// probe or its subsequent appcast fetch. Only retry a user request.
+    public mutating func canContinueCheck(manual: Bool, ticketBusy: Bool) -> Bool {
+        guard ticketBusy else { return true }
+        if manual {
+            deferManualCheck()
+            waitingForSessionEnd = true
+        }
+        return false
     }
 
     public mutating func complete(_ discovery: Discovery, now: Date = Date()) {
@@ -49,8 +61,12 @@ public struct UpdatePreflight {
     /// Consume each request once, and never retry a failed lookup in a loop.
     public mutating func takeAction(canCheck: Bool, sessionActive: Bool, hasReminder: Bool = false,
                                     now: Date = Date()) -> Action? {
-        guard canCheck, result != nil else { return nil }
+        // canCheck may already be true for a progress window belonging to the
+        // cancelled check. Bringing it forward would consume the user's retry.
+        guard canCheck, !waitingForSessionEnd || !sessionActive,
+              result != nil || waitingForSessionEnd else { return nil }
         if manualPending {
+            waitingForSessionEnd = false
             manualPending = false
             if hasReminder && sessionActive { return .checkManually }
             switch discovery(at: now) {
@@ -68,7 +84,32 @@ public struct UpdatePreflight {
 
 /// Only a newer KerbScope.zip from the matching channel and GitHub tag is eligible.
 /// Sparkle still authenticates the signed appcast, archive and application.
-public enum UpdatePolicy {
+public struct UpdatePolicy: Equatable, Sendable {
+    public let management: ManagedPolicy.UpdateManagement
+    public let channel: ManagedPolicy.UpdateChannel?
+    public let valid: Bool
+
+    public init(_ policy: ManagedPolicy) {
+        management = policy.updateManagement
+        channel = policy.updateChannel
+        valid = policy.invalid.isDisjoint(with: [.updateManagement, .updateChannel])
+    }
+
+    public var allowsSparkle: Bool { valid && management != .intune }
+
+    public func includesCandidates(userPreference: Bool) -> Bool {
+        guard allowsSparkle else { return false }
+        return channel.map { $0 == .rc } ?? userPreference
+    }
+
+    /// Sparkle won't start a second check while an existing offer awaits a decision.
+    /// Never refocus a forbidden candidate or replay a discarded installation.
+    public func requiresRestart(sessionActive: Bool, activeChannel: String?, userPreference: Bool,
+                                relaunchDiscarded: Bool) -> Bool {
+        guard sessionActive, allowsSparkle else { return false }
+        return relaunchDiscarded || (activeChannel == "rc" && !includesCandidates(userPreference: userPreference))
+    }
+
     public static let maxArchiveSize: UInt64 = 50 * 1024 * 1024
     public static let releaseListByteLimit = 2 * 1024 * 1024
     private static let download = "https://github.com/FiraSenax/KerbScope/releases/download/v"

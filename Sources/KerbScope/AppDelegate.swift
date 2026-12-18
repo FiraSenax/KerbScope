@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import KerbScopeCore
 import ServiceManagement
 
@@ -18,6 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var followUp: Task<Void, Never>?
     private var pending: [ObservationSource] = []
     private var network: NetworkChanges?
+    private var managementObservation: AnyCancellable?
     private var credentials: [Credential]?
     private var lastError: String?
     private var lastAutoSwitch: Date?
@@ -34,8 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var platformSSO = PlatformSSOWindow()
     private lazy var aboutPanel = AppPanel(title: "About KerbScope", content: AboutView())
     private lazy var settings = SettingsWindow(notifications: notifications, updates: updates) { [weak self] in
-        self?.notifications.update(self?.credentials?.first(where: \.isDefault))
-        self?.scheduleTimer()
+        self?.request(.observe, source: .check)
     }
 
     init(startReadOnly: Bool = false) {
@@ -99,6 +100,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.autoenablesItems = false
         statusItem.menu = menu
         updates.prepare { [weak self] in self?.updateIcon() }
+        managementObservation = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+            .merge(with: NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.diagnostics.managed != ManagedPolicy.current else { return }
+                    self.request(.observe, source: .check)
+                }
+            }
         updateIcon()
 
         let center = NSWorkspace.shared.notificationCenter
@@ -176,7 +185,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func refreshPolicy() {
-        diagnostics.updatePolicy(.current)
+        let current = ManagedPolicy.current
+        diagnostics.updatePolicy(current)
+        notifications.refreshManagement(current)
+        updates.refreshManagement()
     }
 
     private func notify(_ event: NotificationKind?) {
@@ -216,12 +228,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @discardableResult
-    private func perform(_ action: TicketSession.Request, source: ObservationSource) async -> TicketSession.Result {
+    private func perform(_ action: TicketSession.Request, source: ObservationSource,
+                         launchBundleID: String? = nil) async -> TicketSession.Result {
         let managed = ManagedPolicy.current
         let policy = session
         let startedAt = Date()
         let result = await Task.detached(priority: .userInitiated) {
-            policy.run(action, setDefault: { target in
+            policy.run(action, launchBundleID: launchBundleID, setDefault: { target in
                 guard ManagedPolicy.current == managed else { throw KerberosError.managed }
                 try Kerberos.setDefault(target)
             })
@@ -311,8 +324,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         // Rendering uses the last completed observation and cannot trigger maintenance.
         menu.removeAllItems()
-        refreshPolicy()
         let managed = ManagedPolicy.current
+        if diagnostics.managed != managed { request(.observe, source: .check) }
         let creds = credentials ?? []
         let now = Date()
         let inspect = action(readOnly ? "Show Read-Only Diagnostics…" : "Start Read-Only Diagnostics…",
@@ -371,7 +384,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         renew.isEnabled = false
         if let active = creds.first(where: \.isDefault) {
             renew.representedObject = active
-            if managed.readOnly || !managed.allowsNetwork || !managed.permitsSelection(in: active.realm) {
+            if !managed.permitsRenewal(in: active.realm) {
                 renew.toolTip = "Managed settings prevent renewal."
             } else if readOnly {
                 renew.toolTip = "Renewal is paused during read-only diagnostics."
@@ -434,8 +447,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
         menu.addItem(action("Settings…", #selector(showSettings), key: ","))
-        let alerts = action("Warn 10 minutes before expiry", #selector(toggleNotifications))
+        let alerts = action("Warn \(notifications.warningInterval) before expiry", #selector(toggleNotifications))
         alerts.state = notifications.isEnabled(.expiry) ? .on : .off
+        alerts.isEnabled = notifications.permitted
         menu.addItem(alerts)
         if let message = notifications.statusMessage { menu.addItem(disabled(message)) }
 
@@ -445,7 +459,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(login)
 
         menu.addItem(.separator())
-        menu.addItem(applications.menu(enabled: canSwitch, renewalBlockedReason: launchRenewalBlock) {
+        menu.addItem(applications.menu(enabled: canSwitch, preferredRealm: preferredRealm,
+                                      renewalBlockedReason: launchRenewalBlock) {
             [weak self] target, renew in self?.openClient(target, renew: renew)
         })
         menu.addItem(action("Open Ticket Viewer", #selector(openTicketViewer)))
@@ -618,9 +633,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func renewDefaultTicket(_ sender: NSMenuItem) {
         let managed = ManagedPolicy.current
-        guard canSwitch, temporary == nil, managed.allowsNetwork,
+        guard canSwitch, temporary == nil,
               let selected = sender.representedObject as? Credential,
-              managed.permitsSelection(in: selected.realm), TicketRenewal.eligible(selected, at: Date()),
+              managed.permitsRenewal(in: selected.realm), TicketRenewal.eligible(selected, at: Date()),
               confirmRenewal(selected), canSwitch, temporary == nil, managed == ManagedPolicy.current else { return }
         diagnostics.busy = true
         updates.setActivity(readOnly: readOnly, busy: true)
@@ -662,8 +677,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let managed = ManagedPolicy.current
         let alert = NSAlert()
         alert.messageText = managed.readOnly ? "End diagnostics?" : "Resume ticket switching?"
-        alert.informativeText = managed.readOnly ? "Switching stays disabled while your organization requires read-only mode. Update checks can resume."
-            : "Automatic rules and any pending temporary return will apply immediately. This can change the default ticket for other applications."
+        if managed.readOnly {
+            let updateStatus = UpdatePolicy(managed).allowsSparkle
+                ? "In-app update checks can resume." : "In-app update checks stay disabled."
+            alert.informativeText = "Managed settings keep ticket switching disabled. " + updateStatus
+        } else {
+            alert.informativeText = "Automatic rules and any pending temporary return will apply immediately. This can change the default ticket for other applications."
+        }
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: managed.readOnly ? "End Diagnostics" : "Resume Switching")
         guard alert.runModal() == .alertSecondButtonReturn, !diagnostics.busy, managed == ManagedPolicy.current else { return }
@@ -679,8 +699,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggleNotifications() {
         notifications.setEnabled(!notifications.isEnabled(.expiry), for: .expiry)
-        notifications.update(credentials?.first(where: \.isDefault))
-        scheduleTimer()
+        request(.observe, source: .check)
     }
 
     @objc private func choosePreferredRealm(_ sender: NSMenuItem) {
@@ -709,7 +728,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private var launchRenewalBlock: String? {
-        if !ManagedPolicy.current.allowsNetwork { return "Managed settings prevent ticket renewal." }
+        if !ManagedPolicy.current.allowsTicketRenewal { return "Managed settings prevent ticket renewal." }
         if temporary != nil { return "End the temporary selection before renewing." }
         if preferredRealm == nil { return "Choose a preferred realm first." }
         return nil
@@ -722,6 +741,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let issue = snapshot.issue { throw issue }
         guard let tickets = snapshot.current, original == session else { throw TicketSession.Issue.unavailable }
         let plan = try original.renewalPlan(in: tickets, at: Date())
+        guard managed.permitsApplication(bundleID: approval.pin.identity.bundleID, realm: plan.ticket.realm)
+        else { throw KerberosError.managed }
         guard confirmRenewal(plan.ticket, opening: approval.name) else { return nil }
         _ = try await applications.revalidate(approval)
         guard session == original, managed == ManagedPolicy.current, !updates.relaunching else {
@@ -741,14 +762,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Task {
             defer { finish() }
             do {
-                guard preferredRealm != nil else { throw KerberosError.invalidRealm }
+                guard let preferred = preferredRealm else { throw KerberosError.invalidRealm }
+                let policy = ManagedPolicy.current
+                guard let bundleID = target.bundleID,
+                      policy.permitsApplication(bundleID: bundleID, realm: preferred) else { throw KerberosError.managed }
                 guard let approval = try await applications.prepare(target) else { return }
+                guard approval.pin.identity.bundleID == bundleID, policy == ManagedPolicy.current,
+                      preferred == preferredRealm, !readOnly, !updates.relaunching else { throw KerberosError.notConfirmed }
                 var request = TicketSession.Request.launch
                 if renew {
                     guard let confirmed = try await prepareLaunchRenewal(approval) else { return }
                     request = confirmed
                 }
-                let result = await perform(request, source: .launch)
+                guard policy == ManagedPolicy.current, preferred == preferredRealm,
+                      !readOnly, !updates.relaunching else { throw KerberosError.notConfirmed }
+                let result = await perform(request, source: .launch, launchBundleID: bundleID)
                 if let issue = result.issue { throw issue }
                 guard let tickets = result.current, let active = tickets.first(where: \.isDefault),
                       let realm = preferredRealm, active.realm.caseInsensitiveCompare(realm) == .orderedSame,
@@ -762,18 +790,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     alert.addButton(withTitle: "Continue")
                     guard alert.runModal() == .alertSecondButtonReturn else { return }
                 }
-                // Recheck the account after any prompt, then validate the exact approved app before launch.
-                let final = await perform(.observe, source: .check)
-                if let issue = final.issue { throw issue }
-                let url = try await applications.revalidate(approval)
-                guard !readOnly, !updates.relaunching, ManagedPolicy.current.permitsSelection(in: active.realm),
-                      active.realm.caseInsensitiveCompare(preferredRealm ?? "") == .orderedSame,
-                      let current = final.current, active.isConfirmedDefault(in: current, at: Date()),
-                      temporary.map({ $0.expiresAt > Date() }) ?? true else { throw KerberosError.notConfirmed }
-                if case .launchRenewed(_, let expiry) = request {
-                    guard session == result.session, launchRenewalBlock == nil,
-                          current.first(where: \.isDefault)?.expires == expiry else { throw KerberosError.notConfirmed }
-                }
+                let renewedUntil: Date?
+                if case .launchRenewed(_, let expiry) = request { renewedUntil = expiry }
+                else { renewedUntil = nil }
+                let url = try await result.session.verifiedLaunchURL(
+                    bundleID: bundleID, ticket: active, renewedUntil: renewedUntil,
+                    verify: { try await self.applications.revalidate(approval) },
+                    observe: { await self.perform(.observe, source: .check) })
+                guard !readOnly, !updates.relaunching, session == result.session,
+                      policy == ManagedPolicy.current, applications.isRemembered(approval),
+                      approval.stillMatchesBuild() else { throw KerberosError.notConfirmed }
                 _ = try await NSWorkspace.shared.openApplication(at: url, configuration: .init())
                 logClient(.opened)
             } catch {

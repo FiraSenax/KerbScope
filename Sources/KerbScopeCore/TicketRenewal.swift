@@ -28,8 +28,7 @@ public enum TicketRenewal {
             details: { try KerberosCommand.flags($0).run() },
             renew: { _ = try KerberosCommand.renew($0).run() },
             allowed: {
-                mayChange() && policy == ManagedPolicy.current && policy.allowsNetwork &&
-                    policy.permitsSelection(in: ticket.realm)
+                mayChange() && policy == ManagedPolicy.current && policy.permitsRenewal(in: ticket.realm)
             }, now: Date.init)
     }
 

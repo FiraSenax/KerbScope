@@ -40,7 +40,9 @@ signing the checksums. Published releases must pass all three checks.
    compares both app copies and validates the stapled notarization tickets.
    It checks the app and nested code for the expected identifiers, Developer ID
    team, arm64 and x86_64 slices, hardened runtime and absence of entitlements.
-3. The CycloneDX 1.6 check remeasures the shipped executables and archives.
+3. The [CycloneDX 1.7](https://cyclonedx.org/docs/1.7/json/) check remeasures
+   the shipped executables and archives. For releases through 0.7.0-rc.3,
+   use the corresponding release checkout to verify the 1.6 document.
    The [inventory](../scripts/generate-sbom.py) covers the app, Sparkle and
    its four helper binaries. Changed license notices require review.
    Build tools and macOS system libraries are outside its scope. The source

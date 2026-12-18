@@ -39,6 +39,45 @@ import Testing
         #expect(alerts.observe(health: .attention, requiresSignIn: true) == .platformSignIn)
     }
 
+    @Test func signInThresholdNeedsConsecutiveEvidenceAndRechecksAfterQuietHours() {
+        var alerts = PlatformAlerts()
+        #expect(alerts.observe(health: .attention, requiresSignIn: true, threshold: 2) == nil)
+        #expect(alerts.observe(health: .unknown, requiresSignIn: false, threshold: 2) == nil)
+        #expect(alerts.observe(health: .attention, requiresSignIn: true, threshold: 2) == nil)
+        #expect(alerts.observe(health: .attention, requiresSignIn: true, threshold: 2, quiet: true) == nil)
+        #expect(alerts.observe(health: .current, requiresSignIn: false, threshold: 2, quiet: true) == nil)
+        #expect(alerts.observe(health: .attention, requiresSignIn: true, threshold: 2) == nil)
+        #expect(alerts.observe(health: .attention, requiresSignIn: true, threshold: 2, quiet: true) == nil)
+        #expect(alerts.observe(health: .attention, requiresSignIn: true, threshold: 2) == .platformSignIn)
+        #expect(alerts.observe(health: .attention, requiresSignIn: true, threshold: 2) == nil)
+        #expect(alerts.observe(health: .unavailable, requiresSignIn: false, threshold: 2) == nil)
+        #expect(alerts.observe(health: .attention, requiresSignIn: true, threshold: 2) == nil)
+    }
+
+    @Test func signInSuppressedDuringDeliveryRequiresFreshEvidenceAfterQuietHours() throws {
+        var alerts = PlatformAlerts()
+        #expect(alerts.observe(health: .attention, requiresSignIn: true, threshold: 2) == nil)
+        let event = try #require(alerts.observe(health: .attention, requiresSignIn: true, threshold: 2))
+        alerts.discarded(NotificationKind.preferredSwitch.identifier)
+        #expect(alerts.active)
+        // Quiet hours begin while macOS is requesting notification permission.
+        alerts.discarded(event.identifier)
+        #expect(!alerts.active)
+        #expect(alerts.observe(health: .attention, requiresSignIn: true, threshold: 2, quiet: true) == nil)
+        #expect(alerts.observe(health: .attention, requiresSignIn: true, threshold: 2) == .platformSignIn)
+        #expect(alerts.observe(health: .attention, requiresSignIn: true, threshold: 2) == nil)
+    }
+
+    @Test func discardedSignInCannotBypassRecoveryOrConfirmationThreshold() {
+        var alerts = PlatformAlerts()
+        _ = alerts.observe(health: .attention, requiresSignIn: true, threshold: 2)
+        _ = alerts.observe(health: .attention, requiresSignIn: true, threshold: 2)
+        alerts.discarded(NotificationKind.platformSignIn.identifier)
+        #expect(alerts.observe(health: .current, requiresSignIn: false, threshold: 2) == nil)
+        #expect(alerts.observe(health: .attention, requiresSignIn: true, threshold: 2) == nil)
+        #expect(alerts.observe(health: .attention, requiresSignIn: true, threshold: 2) == .platformSignIn)
+    }
+
     @Test func firstObservationAndRepeatedChecksAreQuiet() {
         var events = SwitchEvents()
         let cloud = [ticket(entra)]

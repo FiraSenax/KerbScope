@@ -4,13 +4,18 @@ import KerbScopeCore
 import Security
 import Sparkle
 
-/// Owned by the menu app only. Sparkle owns the schedule and the user's update preferences.
+/// The management profile selects the update provider and the allowed channel.
+/// Sparkle retains the user's scheduling and installation preferences.
 @MainActor
 final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     private var controller: SPUStandardUpdaterController?
     private var updater: SPUUpdater? { controller?.updater }
     private var observation: AnyCancellable?
-    private var postponed: (() -> Void)?
+    private var managementObservation: AnyCancellable?
+    @Published private var activeOffer: SUAppcastItem?
+    @Published private var relaunchDiscarded = false
+    private var unseenOffer = false
+    private var postponed: (item: SUAppcastItem, install: () -> Void)?
     private var started = false
     private var revocations: UpdateRevocations?
     private var scheduledRefresh: Task<Void, Never>?
@@ -24,20 +29,43 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
         didSet { if hasReminder != oldValue { reminderChanged?() } }
     }
     @Published private(set) var relaunching = false
-    @Published private(set) var unavailable: String?
+    @Published private var failure: String?
+    @Published private var policy = UpdatePolicy(.current)
     @Published private(set) var paused = false
     @Published private var busy = true
 
-    private var idle: Bool { unavailable == nil && !paused && !busy && !relaunching }
-    private var readyToCheck: Bool { idle && started && !checkingKey && updater?.canCheckForUpdates == true }
+    private var requiresRestart: Bool {
+        failure == nil && policy.requiresRestart(sessionActive: updater?.sessionInProgress == true,
+            activeChannel: activeOffer?.channel, userPreference: candidates, relaunchDiscarded: relaunchDiscarded)
+    }
+
+    var unavailable: String? {
+        if !policy.valid { return "In-app updates are disabled because the managed update settings are invalid." }
+        if !policy.allowsSparkle { return "Your organization manages updates through Intune." }
+        if requiresRestart {
+            return "Your organization's update settings changed. Quit and reopen KerbScope to check for updates."
+        }
+        return failure
+    }
+
+    // Managed preferences may have changed before a notification arrives.
+    private var enabled: Bool { unavailable == nil && policy == UpdatePolicy(.current) }
+    private var idle: Bool { enabled && !paused && !busy && !relaunching }
+    private var readyToCheck: Bool {
+        guard idle, started, !checkingKey, let updater, updater.canCheckForUpdates else { return false }
+        // Sparkle can refocus an existing offer instead of checking the new channel.
+        if updater.sessionInProgress, let activeOffer { return accepts(activeOffer) }
+        return true
+    }
     var canCheck: Bool { readyToCheck && !preflight.manualPending }
     var discoveryFailed: Bool { includeCandidates && preflight.failed }
+    var channelManaged: Bool { policy.channel != nil }
     var canChangeChannel: Bool {
-        !checkingKey && !preflight.manualPending && !relaunching && !hasReminder &&
+        enabled && !channelManaged && !checkingKey && !preflight.manualPending && !relaunching && !hasReminder &&
             postponed == nil && updater?.sessionInProgress == false
     }
     var includeCandidates: Bool {
-        get { candidates }
+        get { policy.includesCandidates(userPreference: candidates) }
         set {
             guard canChangeChannel, newValue != candidates else { return }
             preflight = UpdatePreflight()
@@ -46,14 +74,17 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
         }
     }
     var checkTitle: String {
+        if policy.valid && !policy.allowsSparkle { return "Updates Managed by Intune" }
+        if requiresRestart { return "Restart KerbScope to Check for Updates" }
         if checkingKey { return includeCandidates ? "Checking Release Candidates…" : "Checking Update Key…" }
         if preflight.manualPending { return "Waiting to Check…" }
         return hasReminder ? "Review Update…" : "Check for Updates…"
     }
     var lastCheck: Date? { updater?.lastUpdateCheckDate }
     var checksAutomatically: Bool {
-        get { updater?.automaticallyChecksForUpdates == true }
+        get { enabled && updater?.automaticallyChecksForUpdates == true }
         set {
+            guard enabled else { return }
             updater?.automaticallyChecksForUpdates = newValue
             if !newValue {
                 scheduledRefresh?.cancel()
@@ -65,20 +96,52 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
         }
     }
     var installsAutomatically: Bool {
-        get { updater?.automaticallyDownloadsUpdates == true }
-        set { updater?.automaticallyDownloadsUpdates = newValue }
+        get { enabled && updater?.automaticallyDownloadsUpdates == true }
+        set {
+            guard enabled else { return }
+            updater?.automaticallyDownloadsUpdates = newValue
+        }
     }
     var allowsInstallation: Bool { checksAutomatically && updater?.allowsAutomaticUpdates == true }
 
     func prepare(reminderChanged: @escaping () -> Void) {
-        guard controller == nil, unavailable == nil else { return }
+        self.reminderChanged = reminderChanged
+        managementObservation = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in self?.refreshManagement() }
+            }
+        policy = UpdatePolicy(.current)
+        configureIfNeeded()
+    }
+
+    func refreshManagement() {
+        let current = UpdatePolicy(.current)
+        guard current != policy else { return }
+        policy = current
+        scheduledRefresh?.cancel()
+        refresh?.cancel()
+        preflight = UpdatePreflight()
+        if let deferred = postponed, !accepts(deferred.item) {
+            postponed = nil
+            relaunchDiscarded = true
+        }
+        // A temporary policy change can hide an offer and later allow it again.
+        hasReminder = unseenOffer && activeOffer.map({ accepts($0) }) == true
+        guard enabled else { return }
+        configureIfNeeded()
+        if started { updater?.resetUpdateCycleAfterShortDelay() }
+        resumeWhenIdle()
+    }
+
+    private func configureIfNeeded() {
+        guard controller == nil, enabled else { return }
         let bundle = Bundle.main
         guard bundle.bundleIdentifier == "io.github.kerbswitch", Self.isDistributionBuild(),
               let key = bundle.object(forInfoDictionaryKey: "SUPublicEDKey") as? String,
               let rawKey = Data(base64Encoded: key), rawKey.count == 32,
               let feed = bundle.object(forInfoDictionaryKey: "SUFeedURL") as? String,
               let url = URL(string: feed), url.scheme == "https", url.host != nil else {
-            unavailable = "In-app updates require a signed release of KerbScope."
+            failure = "In-app updates require a signed release of KerbScope."
             return
         }
         let app = bundle.bundleURL.resolvingSymlinksInPath()
@@ -87,7 +150,7 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
               volume.volumeIsLocal == true, volume.volumeIsReadOnly == false,
               FileManager.default.isWritableFile(atPath: app.path),
               FileManager.default.isWritableFile(atPath: app.deletingLastPathComponent().path) else {
-            unavailable = "Open KerbScope from a writable Applications folder to use in-app updates."
+            failure = "Open KerbScope from a writable Applications folder to use in-app updates."
             return
         }
 
@@ -114,7 +177,6 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
 
         let controller = SPUStandardUpdaterController(startingUpdater: false,
                                                        updaterDelegate: self, userDriverDelegate: self)
-        self.reminderChanged = reminderChanged
         self.controller = controller
         let updater = controller.updater
         _ = updater.clearFeedURLFromUserDefaults()
@@ -148,7 +210,7 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     }
 
     private func block(_ error: Error) {
-        unavailable = (error as? UpdateRevocations.Failure) == .revoked
+        failure = (error as? UpdateRevocations.Failure) == .revoked
             ? "This update key has been revoked. Install a trusted release manually."
             : "KerbScope could not verify the local update key records. In-app updates are disabled."
         scheduledRefresh?.cancel()
@@ -185,6 +247,11 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
             }
         }
         if self.busy != busy { self.busy = busy }
+        refreshManagement()
+        resumeWhenIdle()
+    }
+
+    private func resumeWhenIdle() {
         guard idle, controller != nil else { return }
         if !started && !checkingKey {
             if preflight.discovery() == nil, checksAutomatically, let updater,
@@ -193,9 +260,13 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
             } else {
                 startIfNeeded()
             }
-        } else if let install = postponed, keyAllowed() {
+        } else if let deferred = postponed {
             postponed = nil
-            install()
+            guard keyAllowed(), accepts(deferred.item) else {
+                relaunchDiscarded = true
+                return
+            }
+            deferred.install()
         } else {
             resumeCheckIfReady()
         }
@@ -208,6 +279,7 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     }
 
     func check() {
+        refreshManagement()
         guard canCheck else { return }
         refreshKey(manual: true)
     }
@@ -222,6 +294,11 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
         let discover = includeCandidates
         let review = manual && hasReminder && updater?.sessionInProgress == true
         refresh = Task { [weak self] in
+            guard !Task.isCancelled, self?.enabled == true else {
+                self?.checkingKey = false
+                self?.resumeWhenIdle()
+                return
+            }
             async let revocationList = UpdateRevocationFeed.fetch()
             let result: UpdatePreflight.Discovery
             if review {
@@ -238,7 +315,11 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
             guard let self else { return }
             checkingKey = false
             guard keyAllowed(data, manual: manual && !Task.isCancelled) else { return }
-            if !Task.isCancelled { preflight.complete(result) }
+            guard !Task.isCancelled else {
+                resumeWhenIdle()
+                return
+            }
+            preflight.complete(result)
             // A ticket operation may have started during discovery. Its completion
             // calls setActivity again and resumes the pending check exactly once.
             if !started { startIfNeeded() }
@@ -261,12 +342,12 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     func updaterWillNotScheduleUpdateCheck(_ updater: SPUUpdater) { scheduledRefresh?.cancel() }
 
     func allowedChannels(for updater: SPUUpdater) -> Set<String> {
-        includeCandidates ? ["rc"] : []
+        enabled && includeCandidates ? ["rc"] : []
     }
 
     func feedURLString(for updater: SPUUpdater) -> String? {
         // mayPerform blocks failed or missing discovery before Sparkle requests a feed.
-        guard includeCandidates, case let .ready(feed) = preflight.discovery() else { return nil }
+        guard enabled, includeCandidates, case let .ready(feed) = preflight.discovery() else { return nil }
         return feed?.absoluteString
     }
 
@@ -294,15 +375,18 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
         }
     }
 
+    // Both delegate callbacks can arrive after a new ticket operation started.
+    // Only that transient conflict should requeue the user's manual request.
+    private func requireCheckPermission(_ updateCheck: SPUUpdateCheck) throws {
+        guard enabled, !paused, !relaunching,
+              updateCheck != .updatesInBackground || checksAutomatically,
+              preflight.canContinueCheck(manual: updateCheck == .updates, ticketBusy: busy),
+              keyAllowed() else { throw CocoaError(.userCancelled) }
+    }
+
     func updater(_ updater: SPUUpdater, mayPerform updateCheck: SPUUpdateCheck) throws {
-        // Sparkle probes the installer asynchronously after a manual request.
-        if updateCheck == .updates, busy, !paused, !relaunching, unavailable == nil {
-            preflight.deferManualCheck()
-            throw CocoaError(.userCancelled)
-        }
-        guard idle, keyAllowed() else { throw CocoaError(.userCancelled) }
+        try requireCheckPermission(updateCheck)
         if updateCheck == .updatesInBackground {
-            guard checksAutomatically else { throw CocoaError(.userCancelled) }
             if !includeCandidates && preflight.discovery() == nil { refreshKey() }
         }
         guard includeCandidates else { return }
@@ -321,7 +405,7 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
 
     private func accepts(_ item: SUAppcastItem) -> Bool {
         // Reject incomplete offers up front. Sparkle verifies the archive bytes before extraction.
-        guard let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+        guard enabled, let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
               item.signingValidationStatus == .succeeded,
               let enclosure = item.propertiesDictionary["enclosure"] as? [String: String],
               let signature = enclosure["sparkle:edSignature"], Data(base64Encoded: signature)?.count == 64,
@@ -335,13 +419,24 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
 
     func updater(_ updater: SPUUpdater, shouldProceedWithUpdate item: SUAppcastItem,
                  updateCheck: SPUUpdateCheck) throws {
-        guard idle, !checkingKey, updateCheck != .updatesInBackground || checksAutomatically,
-              keyAllowed() else { throw CocoaError(.userCancelled) }
+        try requireCheckPermission(updateCheck)
+        guard !checkingKey else { throw CocoaError(.userCancelled) }
         guard accepts(item) else {
             throw NSError(domain: "io.github.kerbswitch.update", code: 1, userInfo: [
                 NSLocalizedDescriptionKey: "This update does not match a supported KerbScope release."
             ])
         }
+        activeOffer = item
+    }
+
+    func updater(_ updater: SPUUpdater, willDownloadUpdate item: SUAppcastItem, with request: NSMutableURLRequest) {
+        // A visible offer can outlive its policy. This callback exposes a mutable
+        // request but no cancellation token. Fail locally before any archive fetch.
+        guard accepts(item), keyAllowed() else {
+            request.url = URL(string: "about:blank")
+            return
+        }
+        activeOffer = item
     }
 
     func updater(_ updater: SPUUpdater, shouldDownloadReleaseNotesForUpdate item: SUAppcastItem) -> Bool {
@@ -350,20 +445,38 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
 
     func updater(_ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem,
                  untilInvokingBlock installHandler: @escaping () -> Void) -> Bool {
-        guard keyAllowed(), accepts(item) else { return true }
+        activeOffer = item
+        guard keyAllowed(), accepts(item) else {
+            relaunchDiscarded = true
+            return true
+        }
         guard paused || busy else { return false }
-        postponed = installHandler
+        postponed = (item, installHandler)
         return true
+    }
+
+    func updaterShouldRelaunchApplication(_ updater: SPUUpdater) -> Bool {
+        if let activeOffer, !accepts(activeOffer) { return false }
+        return enabled && keyAllowed()
     }
 
     func updaterWillRelaunchApplication(_ updater: SPUUpdater) { relaunching = true }
 
+    private func clearOffer() {
+        activeOffer = nil
+        relaunchDiscarded = false
+        unseenOffer = false
+        hasReminder = false
+    }
+
     func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
+        clearOffer()
         postponed = nil
         relaunching = false
     }
 
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
+        clearOffer()
         objectWillChange.send() // lastUpdateCheckDate
         resumeCheckIfReady()
     }
@@ -380,9 +493,18 @@ extension AppUpdates: @preconcurrency SPUStandardUserDriverDelegate {
 
     func standardUserDriverWillHandleShowingUpdate(_ handleShowingUpdate: Bool, forUpdate update: SUAppcastItem,
                                                   state: SPUUserUpdateState) {
-        hasReminder = !handleShowingUpdate
+        activeOffer = update
+        unseenOffer = !handleShowingUpdate
+        hasReminder = unseenOffer && accepts(update)
     }
 
-    func standardUserDriverDidReceiveUserAttention(forUpdate update: SUAppcastItem) { hasReminder = false }
-    func standardUserDriverWillFinishUpdateSession() { hasReminder = false }
+    func standardUserDriverDidReceiveUserAttention(forUpdate update: SUAppcastItem) {
+        unseenOffer = false
+        hasReminder = false
+    }
+
+    func standardUserDriverWillFinishUpdateSession() {
+        unseenOffer = false
+        hasReminder = false
+    }
 }

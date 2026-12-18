@@ -105,7 +105,7 @@ struct DiagnosticsView: View {
             case .endpoint:
                 EndpointView(canCheck: { ManagedPolicy.current.allowsNetwork && model.policy().readOnly })
             case .support:
-                SupportPreview(timeline: model.timeline, canSave: { ManagedPolicy.current.allowsExport })
+                SupportPreview(timeline: model.timeline)
             }
         }
     }
@@ -419,8 +419,7 @@ struct DiagnosticsView: View {
                 } else {
                     Text("Up to \(DiagnosticTimeline.capacity) events in memory").fontWeight(.medium)
                 }
-                Text(model.managed.allowsExport ? "Reports exclude account, realm and app names."
-                     : "Exports disabled by management.").font(.callout).foregroundStyle(.secondary)
+                Text(exportDescription).font(.callout).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
             Button("Clear…") { confirmClear = true }
@@ -433,7 +432,7 @@ struct DiagnosticsView: View {
             Button("Capture", action: capture).keyboardShortcut("r").disabled(model.busy)
             Menu("Export") {
                 Button("Review Support Bundle…") { model.sheet = .support }
-                Button("Export Report…") { export(model.timeline.supportReport) }
+                Button("Export Report…") { export() }
             }
             .fixedSize()
             .disabled(model.timeline.entries.isEmpty || !model.managed.allowsExport)
@@ -445,14 +444,24 @@ struct DiagnosticsView: View {
         date.formatted(date: .omitted, time: .standard)
     }
 
-    private func export(_ report: String) {
-        guard ManagedPolicy.current.allowsExport else { exportFailed = true; return }
+    private var exportDescription: String {
+        guard model.managed.allowsExport else { return "Exports disabled by management." }
+        if model.managed.requiresRedactedExport { return "Management limits reports to a summary." }
+        return "Reports exclude account, realm and app names."
+    }
+
+    private func export() {
+        let policy = ManagedPolicy.current
+        guard policy.allowsExport else { exportFailed = true; return }
+        let redacted = policy.requiresRedactedExport
+        let report = model.timeline.supportReport(redacted: redacted)
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "KerbScope-diagnostics.txt"
         panel.allowedContentTypes = [.plainText]
-        panel.message = "Account, realm, cache and application names are excluded."
+        panel.message = redacted ? "Only the latest ticket finding and guidance will be saved."
+                                 : "Account, realm, cache and application names are excluded."
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        guard ManagedPolicy.current.allowsExport else { exportFailed = true; return }
+        guard ManagedPolicy.current.permitsDiagnosticExport(redacted: redacted) else { exportFailed = true; return }
         do { try (report + "\n").write(to: url, atomically: true, encoding: .utf8) }
         catch { exportFailed = true }
     }

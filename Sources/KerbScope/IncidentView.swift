@@ -82,12 +82,12 @@ struct SupportPreview: View {
     @Environment(\.dismiss) private var dismiss
     @State private var bundle: SupportBundle?
     @State private var error: String?
-    private let canSave: () -> Bool
-
-    init(timeline: DiagnosticTimeline, canSave: @escaping () -> Bool = { true }) {
+    init(timeline: DiagnosticTimeline) {
         // Keep the preview fixed even when a background read refreshes the presenting view.
-        _bundle = State(initialValue: try? SupportBundle(timeline: timeline))
-        self.canSave = canSave
+        let policy = ManagedPolicy.current
+        let prepared = policy.allowsExport
+            ? try? SupportBundle(timeline: timeline, redacted: policy.requiresRedactedExport) : nil
+        _bundle = State(initialValue: prepared)
     }
 
     var body: some View {
@@ -95,7 +95,9 @@ struct SupportPreview: View {
             Label("Review support bundle", systemImage: "doc.text.magnifyingglass").font(.title2.bold())
             if let bundle {
                 Text(bundle.summary).fontWeight(.medium)
-                Text("This JSON file contains the current read-only session and incident comparisons. It excludes names, paths, exact times and optional check results. Counts and relative times may still reveal activity.")
+                Text(bundle.redacted
+                     ? "Your organization limits this file to the latest ticket finding and guidance. It excludes counts, times, events and incident comparisons."
+                     : "This JSON file contains the current read-only session and incident comparisons. It excludes names, paths, exact times and optional check results. Counts and relative times may still reveal activity.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 ScrollView {
                     Text(verbatim: bundle.preview)
@@ -120,15 +122,15 @@ struct SupportPreview: View {
     }
 
     private func save() {
-        let disabled = "Your organization has disabled support exports."
+        let disabled = "Management settings prevent saving this preview. Close it and check the current export rules."
         guard let bundle else { return }
-        guard canSave() else { error = disabled; return }
+        guard ManagedPolicy.current.permitsDiagnosticExport(redacted: bundle.redacted) else { error = disabled; return }
         let dialog = NSSavePanel()
         dialog.nameFieldStringValue = "KerbScope-support.json"
         dialog.allowedContentTypes = [.json]
         dialog.message = "Choose a new file name. Existing files are never replaced."
         guard dialog.runModal() == .OK, let url = dialog.url else { return }
-        guard canSave() else { error = disabled; return }
+        guard ManagedPolicy.current.permitsDiagnosticExport(redacted: bundle.redacted) else { error = disabled; return }
         do {
             try bundle.save(to: url)
             dismiss()
