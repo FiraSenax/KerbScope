@@ -39,6 +39,7 @@ import Testing
         #expect(result.cloud == .init(result: .imported, cache: .valid))
         #expect(result.onPrem == .init(result: .imported, cache: .valid))
         #expect(result.defaultSource == .onPrem)
+        #expect(result.defaultReason == nil)
         #expect(result.unmappedCount == 1)
         #expect(result.unclassifiedImports == 0)
         let summary = String(reflecting: result)
@@ -58,15 +59,22 @@ import Testing
         #expect(result.onPrem.cache == .expired)
         #expect(result.unmappedCount == 0)
         let empty = try map([cloud], [])
-        #expect(empty.cloud == .init(result: .imported, cache: .unmatched))
+        #expect(empty.cloud == .init(result: .imported, cache: .unmatched, reason: .cacheMissing))
         #expect(empty.onPrem.result == .notReported)
+        #expect(empty.onPrem.reason == .noImport)
         #expect(empty.defaultSource == .none)
+        #expect(empty.defaultReason == .emptyList)
+        let unselected = try map([cloud], [cache(cloudID, cloudUser)])
+        #expect(unselected.defaultSource == .none)
+        #expect(unselected.defaultReason == .noDefault)
+        #expect(unselected.cloud.reason == nil)
     }
 
     @Test func namesAndRealmsAloneCannotEstablishSource() throws {
         let tickets = [cache(adID, adUser, selected: true), cache(cloudID, cloudUser)]
         let empty = try map([], tickets)
         #expect(empty.defaultSource == .unmapped)
+        #expect(empty.defaultReason == .unmatchedDefault)
         #expect(empty.unmappedCount == 2)
         var noKey = ad
         noKey["ticketKeyPath"] = "tgt_ad.extra"
@@ -78,6 +86,8 @@ import Testing
         #expect(untrusted.defaultSource == .unmapped)
         #expect(untrusted.unclassifiedImports == 2)
         #expect(untrusted.cloud.result == .unreliable)
+        #expect(untrusted.cloud.reason == .unverifiedExtension)
+        #expect(untrusted.defaultReason == .unverifiedExtension)
         #expect(untrusted.onPrem.result == .unreliable)
         #expect(untrusted.unmappedCount == 2)
     }
@@ -106,10 +116,34 @@ import Testing
         let result = try map([wrongSource], [cache(cloudID, cloudUser, selected: true)])
         #expect(result.onPrem.result == .unreliable)
         #expect(result.defaultSource == .unmapped)
-        #expect(try map([wrongSource], nil).onPrem == .init(result: .unreliable, cache: .unavailable))
+        #expect(try map([wrongSource], nil).onPrem == .init(result: .unreliable, cache: .unavailable,
+                                                           reason: .sourceConflict))
         var adAsCloud = ad
         adAsCloud["ticketKeyPath"] = "tgt_cloud"
         #expect(try map([adAsCloud], tickets).cloud.result == .unreliable)
+    }
+
+    @Test func explainsIncompleteOrConflictingEvidenceWithoutExposingValues() throws {
+        let selected = cache(adID, adUser, selected: true)
+        let cases: [(String, Any?, PlatformTicketMapping.Reason)] = [
+            ("realm", nil, .missingRealm), ("realm", "INTERNAL.EXAMPLE.", .invalidRealm),
+            ("realm", cloudRealm, .sourceConflict), ("realm", "DIFFERENT.EXAMPLE", .realmMismatch),
+            ("cacheName", nil, .invalidCacheID), ("cacheName", "FILE:private", .invalidCacheID),
+            ("cacheName", cloudID, .cacheMissing), ("upn", "another@" + adRealm, .principalMismatch),
+            ("upn", NSNull(), .principalMismatch)
+        ]
+        for (field, value, reason) in cases {
+            var row = ad
+            row[field] = value
+            let result = try map([row], [selected])
+            #expect(result.onPrem.reason == reason)
+            #expect(result.defaultSource == .unmapped)
+            #expect(result.unmappedCount == 1)
+            let summary = String(reflecting: result) + reason.rawValue
+            for secret in [adRealm, cloudRealm, adID, cloudID, "DIFFERENT", "private", "fixture", "another", "@"] {
+                #expect(!summary.contains(secret))
+            }
+        }
     }
 
     @Test func failedOrUnconfirmedImportCannotClaimAnExistingCache() throws {
@@ -118,13 +152,17 @@ import Testing
         row["importSuccessful"] = false
         let failed = try map([row], tickets)
         #expect(failed.cloud.result == .failed)
+        #expect(failed.cloud.reason == .importFailed)
         #expect(failed.defaultSource == .unmapped)
         row.removeValue(forKey: "importSuccessful")
         #expect(try map([row], tickets).cloud.result == .unreliable)
+        #expect(try map([row], tickets).cloud.reason == .missingResult)
         row["failedToConnect"] = true
         #expect(try map([row], tickets).cloud.result == .failed)
+        #expect(try map([row], tickets).cloud.reason == .connectionFailed)
         row["importSuccessful"] = true
         #expect(try map([row], tickets).cloud.result == .unreliable)
+        #expect(try map([row], tickets).cloud.reason == .conflictingResult)
         for flag in ["importSuccessful", "failedToConnect", "exchangeRequired"] {
             var malformed = ad
             malformed[flag] = 1
@@ -138,14 +176,19 @@ import Testing
         other["cacheName"] = "API:" + cloudID.lowercased()
         var unknown = other
         unknown["ticketKeyPath"] = "unknown"
-        for rows in [[cloud, cloud], [cloud, other], [unknown, cloud]] {
+        let claims: [([[String: Any]], PlatformTicketMapping.Reason)] = [
+            ([cloud, cloud], .duplicateSource), ([cloud, other], .duplicateClaim), ([unknown, cloud], .duplicateClaim)
+        ]
+        for (rows, reason) in claims {
             let result = try map(rows, tickets)
             #expect(result.cloud.cache == .ambiguous)
+            #expect(result.cloud.reason == reason)
             #expect(result.defaultSource == .unmapped)
             #expect(result.unmappedCount == 1)
         }
         let aliases = try map([cloud], tickets + [cache(cloudID.lowercased(), cloudUser)])
         #expect(aliases.cloud.cache == .ambiguous)
+        #expect(aliases.cloud.reason == .duplicateCache)
         #expect(aliases.defaultSource == .unmapped)
     }
 
@@ -154,8 +197,10 @@ import Testing
         let lists: [[Credential]?] = [nil, [selected, selected], [selected, cache(adID, adUser, selected: true)]]
         for tickets in lists {
             let result = try map([cloud], tickets)
-            #expect(result.cloud == .init(result: .imported, cache: .unavailable))
+            let reason: PlatformTicketMapping.Reason = tickets == nil ? .cacheListUnavailable : .inconsistentCacheList
+            #expect(result.cloud == .init(result: .imported, cache: .unavailable, reason: reason))
             #expect(result.defaultSource == .unavailable)
+            #expect(result.defaultReason == reason)
             #expect(result.unmappedCount == nil)
         }
     }

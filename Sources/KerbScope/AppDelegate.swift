@@ -659,6 +659,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func showPlatformSSO() {
         guard !updates.relaunching else { return }
+        diagnostics.activeReview = { [weak platformSSO] in platformSSO?.activeReview }
         platformSSO.show()
     }
 

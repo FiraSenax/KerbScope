@@ -43,18 +43,53 @@ public struct PlatformTicketMapping: Equatable, Sendable {
         case cloud = "Entra cloud", onPrem = "On-premises AD", unmapped = "Unmapped"
         case none = "No default", unavailable = "Unavailable"
     }
+
+    /// Only fixed explanations may leave the matching step, including in the validation report.
+    public enum Reason: String, Sendable {
+        case noImport = "No import was reported for this source."
+        case unverifiedExtension = "The SSO report does not confirm the Entra extension."
+        case duplicateSource = "Multiple imports claim this source."
+        case connectionFailed = "The SSO extension reported a connection failure."
+        case importFailed = "The SSO extension reported an unsuccessful import."
+        case missingResult = "The import result is missing."
+        case conflictingResult = "The report shows both import success and connection failure."
+        case invalidRealm = "The reported realm is invalid."
+        case sourceConflict = "The realm conflicts with the reported ticket source."
+        case missingRealm = "The import lacks a usable realm."
+        case invalidCacheID = "The import lacks a usable cache ID."
+        case duplicateClaim = "Multiple imports claim the same cache."
+        case cacheListUnavailable = "The local cache list is unavailable."
+        case inconsistentCacheList = "The local cache list is inconsistent."
+        case cacheMissing = "The imported cache is absent from the local list."
+        case duplicateCache = "Multiple local caches match the imported ID."
+        case realmMismatch = "The import and local cache report different realms."
+        case principalMismatch = "The reported account does not match the local cache."
+        case unmatchedDefault = "No verified import matches the default cache."
+        case emptyList = "The local cache list is empty."
+        case noDefault = "The local cache list has no selected default."
+    }
+
     public struct Status: Equatable, Sendable {
         public let result: ImportResult
         public let cache: CacheState
+        public let reason: Reason?
+
+        init(result: ImportResult, cache: CacheState, reason: Reason? = nil) {
+            self.result = result
+            self.cache = cache
+            self.reason = reason
+        }
     }
 
     public let cloud, onPrem: Status
     public let defaultSource: Source
+    public let defaultReason: Reason?
     public let unmappedCount: Int?
     public let unclassifiedImports: Int
 
     init(imports: [PlatformTicketImport], tickets: [Credential]?, at date: Date, trusted: Bool) {
         let caches = tickets.flatMap { Credential.isConsistentSnapshot($0) ? $0 : nil }
+        let listFailure: Reason = tickets == nil ? .cacheListUnavailable : .inconsistentCacheList
         let missing: CacheState = caches == nil ? .unavailable : .unmatched
         let conflict: CacheState = caches == nil ? .unavailable : .ambiguous
         var current: Source = caches == nil ? .unavailable :
@@ -63,33 +98,43 @@ public struct PlatformTicketMapping: Equatable, Sendable {
 
         func check(_ key: String, source: Source) -> Status {
             let rows = imports.filter { $0.ticketKeyPath == key }
-            guard let row = rows.first else { return Status(result: .notReported, cache: missing) }
-            guard trusted else { return Status(result: .unreliable, cache: missing) }
-            guard rows.count == 1 else { return Status(result: .unreliable, cache: conflict) }
+            guard let row = rows.first else { return Status(result: .notReported, cache: missing, reason: .noImport) }
+            guard trusted else { return Status(result: .unreliable, cache: missing, reason: .unverifiedExtension) }
+            guard rows.count == 1 else { return Status(result: .unreliable, cache: conflict, reason: .duplicateSource) }
             if row.importSuccessful == false || (row.importSuccessful == nil && row.failedToConnect == true) {
-                return Status(result: .failed, cache: missing)
+                return Status(result: .failed, cache: missing,
+                              reason: row.failedToConnect == true ? .connectionFailed : .importFailed)
             }
             guard row.importSuccessful == true, row.failedToConnect != true else {
-                return Status(result: .unreliable, cache: missing)
+                return Status(result: .unreliable, cache: missing,
+                              reason: row.importSuccessful == nil ? .missingResult : .conflictingResult)
             }
-            if let realm = row.realm, (!EnvironmentChecks.validRealm(realm) ||
-                (realm.uppercased() == "KERBEROS.MICROSOFTONLINE.COM") != (source == .cloud)) {
-                return Status(result: .unreliable, cache: conflict)
+            guard let realm = row.realm else { return Status(result: .imported, cache: missing, reason: .missingRealm) }
+            guard EnvironmentChecks.validRealm(realm) else {
+                return Status(result: .unreliable, cache: conflict, reason: .invalidRealm)
             }
-            guard let id = row.apiCache, let realm = row.realm else {
-                return Status(result: .imported, cache: missing)
+            guard (realm.uppercased() == "KERBEROS.MICROSOFTONLINE.COM") == (source == .cloud) else {
+                return Status(result: .unreliable, cache: conflict, reason: .sourceConflict)
             }
+            guard let id = row.apiCache else { return Status(result: .imported, cache: missing, reason: .invalidCacheID) }
             // A second claim to this UUID, even from an unknown mapping, rules out attribution.
             guard imports.lazy.filter({ $0.apiCache == id }).count == 1 else {
-                return Status(result: .unreliable, cache: conflict)
+                return Status(result: .unreliable, cache: conflict, reason: .duplicateClaim)
             }
-            guard let caches else { return Status(result: .imported, cache: .unavailable) }
+            guard let caches else { return Status(result: .imported, cache: .unavailable, reason: listFailure) }
             let candidates = caches.filter { TicketRenewal.supports($0.cacheName) && $0.cacheName.uppercased() == id }
-            guard let ticket = candidates.first else { return Status(result: .imported, cache: .unmatched) }
-            guard candidates.count == 1, realm.utf8.elementsEqual(ticket.realm.utf8),
-                  row.upn.map({ $0.utf8.elementsEqual(ticket.rawPrincipal.utf8) ||
-                                $0.utf8.elementsEqual(ticket.principal.utf8) }) ?? true else {
-                return Status(result: .imported, cache: .ambiguous)
+            guard let ticket = candidates.first else {
+                return Status(result: .imported, cache: .unmatched, reason: .cacheMissing)
+            }
+            guard candidates.count == 1 else {
+                return Status(result: .imported, cache: .ambiguous, reason: .duplicateCache)
+            }
+            guard realm.utf8.elementsEqual(ticket.realm.utf8) else {
+                return Status(result: .imported, cache: .ambiguous, reason: .realmMismatch)
+            }
+            if let upn = row.upn, !upn.utf8.elementsEqual(ticket.rawPrincipal.utf8),
+               !upn.utf8.elementsEqual(ticket.principal.utf8) {
+                return Status(result: .imported, cache: .ambiguous, reason: .principalMismatch)
             }
             if ticket.isDefault { current = source }
             matched += 1
@@ -99,6 +144,12 @@ public struct PlatformTicketMapping: Equatable, Sendable {
         cloud = check("tgt_cloud", source: .cloud)
         onPrem = check("tgt_ad", source: .onPrem)
         defaultSource = current
+        switch current {
+        case .cloud, .onPrem: defaultReason = nil
+        case .unmapped: defaultReason = trusted ? .unmatchedDefault : .unverifiedExtension
+        case .none: defaultReason = caches?.isEmpty == true ? .emptyList : .noDefault
+        case .unavailable: defaultReason = listFailure
+        }
         unmappedCount = caches.map { $0.count - matched }
         unclassifiedImports = trusted ? imports.filter {
             $0.ticketKeyPath != "tgt_cloud" && $0.ticketKeyPath != "tgt_ad"

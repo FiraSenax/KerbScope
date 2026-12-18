@@ -106,6 +106,8 @@ struct DiagnosticsView: View {
                 EndpointView(canCheck: { ManagedPolicy.current.allowsNetwork && model.policy().readOnly })
             case .support:
                 SupportPreview(timeline: model.timeline)
+            case .validation:
+                SupportPreview(validation: model.prepareValidation)
             }
         }
     }
@@ -435,6 +437,9 @@ struct DiagnosticsView: View {
             Button("Capture", action: capture).keyboardShortcut("r").disabled(model.busy)
             Menu("Export") {
                 Button("Review Support Bundle…") { model.sheet = .support }
+                Button("Export Validation Report…") { model.sheet = .validation }
+                    .disabled(model.managed.requiresRedactedExport || model.checking)
+                    .help("Review this session with a fresh local SSO check and any active password reset comparison.")
                 Button("Export Report…") { export() }
             }
             .fixedSize()

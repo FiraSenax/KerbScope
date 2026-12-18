@@ -6,6 +6,7 @@ import SwiftUI
 @MainActor
 final class PlatformSSOWindow: NSWindow {
     private let model = PlatformSSOModel()
+    var activeReview: PasswordReview? { model.review }
 
     init() {
         let host = NSHostingView(rootView: PlatformSSOView(model: model))
