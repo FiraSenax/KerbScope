@@ -23,6 +23,20 @@ struct ClientApproval: Sendable, Equatable {
     private let codeHash: Data
     var name: String { pin.name }
 
+    /// Catch replacement of the bundle during the final ticket read. The full
+    /// signature and publisher check in verify() must already have succeeded.
+    func stillMatchesBuild() -> Bool {
+        var code: SecStaticCode?
+        var attributes: CFDictionary?
+        guard pin.url.resolvingSymlinksInPath() == pin.url,
+              SecStaticCodeCreateWithPath(pin.url as CFURL, [], &code) == errSecSuccess, let code,
+              SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation),
+                                            &attributes) == errSecSuccess,
+              let info = attributes as? [String: Any],
+              let current = info[kSecCodeInfoUnique as String] as? Data else { return false }
+        return current == codeHash
+    }
+
     static func verify(_ candidate: URL, profile: ClientProfile?, saved: ClientPin? = nil) async throws -> Self {
         let ownID = Bundle.main.bundleIdentifier
         let result = try await Task.detached(priority: .userInitiated) {

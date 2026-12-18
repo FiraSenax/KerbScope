@@ -169,8 +169,8 @@ def generate(root, version, commit, check=False):
         serial = uuid.uuid4()
         when = datetime.now(timezone.utc)
     bom = {
-        "$schema": "http://cyclonedx.org/schema/bom-1.6.schema.json",
-        "bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1, "serialNumber": serial.urn,
+        "$schema": "http://cyclonedx.org/schema/bom-1.7.schema.json",
+        "bomFormat": "CycloneDX", "specVersion": "1.7", "version": 1, "serialNumber": serial.urn,
         "metadata": {
             "timestamp": when.astimezone(timezone.utc).isoformat(timespec="seconds"),
             "component": app,

@@ -6,6 +6,7 @@ struct ClientTarget: Sendable {
     let profile: ClientProfile?
     let saved: ClientPin?
     var name: String { profile?.rawValue ?? saved?.name ?? "Application" }
+    var bundleID: String? { profile?.identity.bundleID ?? saved?.identity.bundleID }
 }
 
 @MainActor
@@ -32,7 +33,7 @@ final class ApplicationCatalog: NSObject {
         return builtIns + custom.map { ClientTarget(profile: nil, saved: $0) }
     }
 
-    func menu(enabled: Bool = true, renewalBlockedReason: String?,
+    func menu(enabled: Bool = true, preferredRealm: String?, renewalBlockedReason: String?,
               onLaunch: @escaping @MainActor (ClientTarget, Bool) -> Void) -> NSMenuItem {
         let root = NSMenuItem(title: "Applications", action: nil, keyEquivalent: "")
         let menu = NSMenu()
@@ -44,26 +45,30 @@ final class ApplicationCatalog: NSObject {
         heading.isEnabled = false
         menu.addItem(heading)
 
+        let policy = ManagedPolicy.current
         for target in targets {
+            let permitted = policy.allowedApplications == nil ||
+                policy.permitsApplication(bundleID: target.bundleID ?? "", realm: preferredRealm ?? "")
             let title = target.profile == nil ? "Custom · " + target.name : target.name
             let commands = NSMenu(title: title)
             commands.autoenablesItems = false
             let check = action("Check Ticket & Open") { onLaunch(target, false) }
             check.image = NSImage(systemSymbolName: "checkmark.circle", accessibilityDescription: nil)
             check.toolTip = "Check your preferred ticket and make it the default before opening this application."
-            check.isEnabled = available
+            check.isEnabled = available && permitted
             commands.addItem(check)
 
             let renew = action("Renew Ticket & Open…") { onLaunch(target, true) }
             renew.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)
             renew.toolTip = renewalBlockedReason
                 ?? "Confirm ticket renewal. KerbScope opens the app only after verifying a later expiry."
-            renew.isEnabled = available && renewalBlockedReason == nil
+            renew.isEnabled = available && permitted && renewalBlockedReason == nil
             commands.addItem(renew)
 
             let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
             item.submenu = commands
-            item.isEnabled = available
+            item.isEnabled = available && permitted
+            if !permitted { item.toolTip = "Your organization does not allow this app with the preferred realm." }
             menu.addItem(item)
             if let profile = target.profile {
                 choose.addItem(action(target.name) { [weak self] in self?.choose(profile) })
@@ -130,6 +135,10 @@ final class ApplicationCatalog: NSObject {
         let current = try await ClientApproval.verify(pin.url, profile: nil, saved: pin)
         guard pins.contains(pin), current == approval else { throw ClientError.changed }
         return pin.url
+    }
+
+    func isRemembered(_ approval: ClientApproval) -> Bool {
+        pins.contains(approval.pin)
     }
 
     /// Return only local display names for clients the catalog knows.

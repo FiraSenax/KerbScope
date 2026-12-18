@@ -249,8 +249,30 @@ public struct DiagnosticTimeline: Sendable {
         if let first = entries.first { recorder.trim(before: first.id) }
     }
 
+    var readOnlySession: ArraySlice<Entry> {
+        let first = entries.lastIndex { !$0.readOnly }.map { $0 + 1 } ?? entries.startIndex
+        return entries[first...]
+    }
+
+    // Share only fixed finding text and guidance in a managed summary. Events, counts,
+    // transitions and even relative times can identify a particular user's activity.
+    var readOnlySummary: (finding: String, guidance: String) {
+        guard let latest = readOnlySession.last(where: \.isMeasurement) else {
+            return ("No read-only ticket samples.", "Capture a ticket sample and mark the problem.")
+        }
+        return (latest.snapshot.finding.rawValue, latest.snapshot.finding.guidance)
+    }
+
     public var supportReport: String {
-        Self.reportLines(entries[...]).joined(separator: "\n")
+        supportReport(redacted: ManagedPolicy.current.requiresRedactedExport)
+    }
+
+    public func supportReport(redacted: Bool) -> String {
+        if redacted {
+            let summary = readOnlySummary
+            return ["KerbScope | Diagnostic summary", summary.finding, summary.guidance].joined(separator: "\n")
+        }
+        return Self.reportLines(entries[...]).joined(separator: "\n")
     }
 
     static func reportLines(_ entries: ArraySlice<Entry>) -> [String] {

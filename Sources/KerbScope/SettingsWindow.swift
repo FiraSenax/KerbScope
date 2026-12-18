@@ -14,7 +14,10 @@ final class SettingsWindow {
                 .tabItem { Label("Notifications", systemImage: "bell") }
             UpdateSettings(updates: updates)
                 .tabItem { Label("Updates", systemImage: "arrow.triangle.2.circlepath") }
-            ManagementSettings()
+            ManagementSettings {
+                updates.refreshManagement()
+                onChange()
+            }
                 .tabItem { Label("Management", systemImage: "building.2") }
         }
         .fixedSize()
@@ -46,7 +49,7 @@ private struct NotificationSettings: View {
             }
 
             group("Ticket activity") {
-                option(.expiry, "10 minutes before your default ticket expires.", "clock", .indigo)
+                option(.expiry, "\(notifications.warningInterval) before your default ticket expires.", "clock", .indigo)
                 Divider()
                 option(.preferredSwitch, "After a verified switch to your work realm (except Entra).",
                        "checkmark.circle", .green)
@@ -59,7 +62,9 @@ private struct NotificationSettings: View {
             }
 
             group("Needs attention") {
-                option(.platformSignIn, "Checks local sign-in at wake, unlock and every 5 minutes.",
+                option(.platformSignIn, notifications.platformThreshold == 1
+                       ? "Checks local sign-in at wake, unlock and every 5 minutes."
+                       : "After \(notifications.platformThreshold) consecutive reports of session expiry.",
                        "person.crop.circle.badge.exclamationmark", .indigo)
                 Divider()
                 option(.automaticFailure, "When KerbScope cannot restore the intended ticket.",
@@ -71,7 +76,10 @@ private struct NotificationSettings: View {
 
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
-                    if let message = notifications.statusMessage {
+                    if !notifications.permitted {
+                        Label("Notifications are disabled by your organization.", systemImage: "bell.slash")
+                            .font(.callout).foregroundStyle(.secondary)
+                    } else if let message = notifications.statusMessage {
                         Text(message).font(.callout).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     } else if notifications.isAuthorized {
@@ -91,7 +99,7 @@ private struct NotificationSettings: View {
                 }
                 Spacer(minLength: 0)
                 Button("Send Test Notification", action: notifications.sendTest)
-                    .disabled(notifications.isDenied)
+                    .disabled(notifications.isDenied || !notifications.permitted)
                     .help("Send a sample alert without changing your notification choices.")
             }
             // Reserve room for two lines and the link when authorization changes.
@@ -135,6 +143,7 @@ private struct NotificationSettings: View {
             }
         }
         .toggleStyle(.switch)
+        .disabled(!notifications.permitted)
         .accessibilityLabel(kind.title)
         .accessibilityHint(detail)
         .padding(.vertical, 5)
@@ -165,6 +174,10 @@ private struct UpdateSettings: View {
                             Text("Release Candidates").tag(true)
                         }
                         .disabled(!updates.canChangeChannel)
+                        if updates.channelManaged {
+                            Label("Your organization sets the update channel.", systemImage: "lock")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
                         if updates.includeCandidates {
                             Text("Includes prereleases. Your install preference applies to these builds too.")
                                 .font(.callout).foregroundStyle(.secondary)
@@ -219,48 +232,103 @@ private struct UpdateSettings: View {
 @MainActor
 private struct ManagementSettings: View {
     @State private var policy = ManagedPolicy.current
+    let onRefresh: () -> Void
+
+    private var updateSource: String {
+        guard UpdatePolicy(policy).valid else { return "Disabled – invalid profile" }
+        return switch policy.updateManagement {
+        case .intune: "Intune"
+        case .sparkle: "Sparkle"
+        case .user: "User choice"
+        }
+    }
+
+    private var channel: String {
+        guard UpdatePolicy(policy).valid else { return "Disabled" }
+        guard policy.updateManagement != .intune else { return "Managed in Intune" }
+        switch policy.updateChannel {
+        case .stable: return "Stable"
+        case .rc: return "Release candidates"
+        case nil: return "User choice"
+        }
+    }
+
+    private func refresh() {
+        policy = .current
+        onRefresh()
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 Label("Managed settings", systemImage: "building.2").font(.title2.bold())
                 Spacer()
-                Button("Refresh") { policy = .current }
+                Button("Refresh", action: refresh)
             }
             Text(policy.keys.isEmpty
                  ? "macOS reports no enforced KerbScope preferences. This Mac may still be enrolled in device management."
                  : "These rules apply to KerbScope on this Mac. They do not control other apps.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            GroupBox {
-                VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Tickets and applications").font(.headline)
                     row("Switching", policy.readOnly ? "Read-only" : "User choice")
-                    Divider()
                     row("Preferred realm", policy.preferredRealm == nil ? "User choice" : "Set by organization")
-                    Divider()
-                    row("Automatic switching", policy.automatic.map { $0 ? "Enabled" : "Disabled" } ?? "User choice")
-                    Divider()
+                    row("Automatic switching", policy.readOnly ? "Disabled" :
+                        policy.automatic.map { $0 ? "Enabled" : "Disabled" } ?? "User choice")
                     row("Check interval", policy.interval.map { "\($0) seconds" } ?? "Adaptive")
+                    row("Ticket renewal", policy.allowsTicketRenewal ? "On request" : "Disabled")
+                    row("App launches", policy.readOnly ? "Disabled" :
+                        policy.allowedApplications.map { $0.isEmpty ? "Disabled" : "Restricted by realm" } ?? "Approved apps")
                     Divider()
+                    Text("Diagnostics").font(.headline)
                     row("Network checks", policy.allowsNetwork ? "On request" : "Disabled")
+                    row("Diagnostic exports", !policy.allowsExport ? "Disabled" :
+                        policy.requiresRedactedExport ? "Summary only" : "On request")
                     Divider()
-                    row("Diagnostic exports", policy.allowsExport ? "On request" : "Disabled")
-                }.padding(.horizontal, 8)
+                    Text("Updates and notifications").font(.headline)
+                    row("Update management", updateSource)
+                    row("Update channel", channel)
+                    row("Notifications", policy.notificationsEnabled == false ? "Disabled" : "User choice")
+                    row("Expiry warning", policy.notificationsEnabled == false ? "Disabled" :
+                        ExpiryWarning.intervalLabel(policy.expiryWarningMinutes ?? ExpiryWarning.defaultMinutes))
+                    if policy.notificationsEnabled != false {
+                        let samples = policy.platformFailureThreshold
+                        row("Platform SSO expiry", samples == 1 ? "One confirmation" : "\(samples) confirmations in a row")
+                        if !policy.quietHours.isEmpty {
+                            Divider()
+                            Text("Quiet hours (local time)").font(.headline)
+                            ForEach(NotificationKind.allCases, id: \.self) { kind in
+                                if let hours = policy.quietHours[kind] {
+                                    row(kind.title, hours.label)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(.trailing, 10)
             }
+            .frame(height: 350)
             if !policy.invalid.isEmpty {
                 Label("Invalid profile settings", systemImage: "exclamationmark.triangle")
                     .font(.headline).foregroundStyle(.orange)
                 Text(policy.invalid.map(\.rawValue).sorted().joined(separator: ", "))
                     .font(.callout.monospaced()).textSelection(.enabled)
             }
-            Text("Read-only diagnostics pause switching and renewal. Network restrictions apply to diagnostic checks and ticket renewal. Update settings are separate.")
+            Text("Read-only diagnostics pause switching and renewal. Each application must still pass signature verification.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .padding(22)
         .frame(width: 470)
         .fixedSize(horizontal: false, vertical: true)
-        .onAppear { policy = .current }
+        .onAppear(perform: refresh)
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
             policy = .current
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+            .receive(on: RunLoop.main)) { _ in
+            let current = ManagedPolicy.current
+            if policy != current { policy = current }
         }
     }
 
@@ -269,6 +337,6 @@ private struct ManagementSettings: View {
             Text(key).fontWeight(.medium)
             Spacer()
             Text(value).foregroundStyle(.secondary)
-        }.padding(.vertical, 10)
+        }.padding(.vertical, 2)
     }
 }

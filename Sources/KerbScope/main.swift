@@ -10,11 +10,17 @@ let mode = CommandLineMode(arguments: Array(CommandLine.arguments.dropFirst()))
 switch mode {
 case .invalid: fail(CommandLineMode.usage, code: 64)
 case .help: print(CommandLineMode.usage)
+case .policy:
+    let policy = ManagedPolicy.current
+    do { print(try policy.summaryJSON()) }
+    catch { fail("Could not encode managed settings.") }
+    exit(policy.invalid.isEmpty ? 0 : 1)
 case .diagnose(let realm):
     let policy = ManagedPolicy.current
     guard policy.allowsExport else { fail("Managed settings prevent diagnostic exports.") }
-    let result = CommandLineMode.diagnose(preferred: realm ?? policy.preferredRealm)
-    guard ManagedPolicy.current.allowsExport else { fail("Managed settings prevent diagnostic exports.") }
+    let result = CommandLineMode.diagnose(preferred: realm ?? policy.preferredRealm,
+                                          redacted: policy.requiresRedactedExport)
+    guard ManagedPolicy.current == policy else { fail("Managed settings changed. Run diagnostics again.") }
     print(result.report)
     exit(result.success ? 0 : 1)
 case .ensure(let realm):

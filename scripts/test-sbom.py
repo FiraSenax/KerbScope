@@ -72,7 +72,8 @@ class RuntimeInventory(unittest.TestCase):
     def test_inventory(self):
         bom = self.generate()
         self.assertEqual(self.generate(check=True), bom)
-        self.assertEqual((bom["bomFormat"], bom["specVersion"]), ("CycloneDX", "1.6"))
+        self.assertEqual((bom["bomFormat"], bom["specVersion"]), ("CycloneDX", "1.7"))
+        self.assertEqual(bom["$schema"], "http://cyclonedx.org/schema/bom-1.7.schema.json")
         app = bom["metadata"]["component"]
         self.assertEqual((app["name"], app["version"]), ("KerbScope", VERSION))
         sparkle, = bom["components"]

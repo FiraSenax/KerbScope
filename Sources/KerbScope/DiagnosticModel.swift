@@ -17,8 +17,8 @@ final class DiagnosticModel: ObservableObject {
         guard managed != value else { return }
         // A category such as "Preferred" has a different meaning under a new target.
         if managed.preferredRealm != value.preferredRealm { clear() }
+        if !value.allowsExport || managed.requiresRedactedExport != value.requiresRedactedExport { sheet = nil }
         managed = value
-        if !value.allowsExport { sheet = nil }
         invalidateChecks()
         removeBaseline()
     }

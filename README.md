@@ -39,5 +39,6 @@ you’re done.
 - [Choose a default ticket](docs/usage.md#choose-a-default) or [switch temporarily](docs/usage.md#temporary-switches).
 - [Get notified](docs/usage.md#notifications) before a ticket expires.
 - [Export a diagnostic report](docs/usage.md#reading-and-sharing-observations) without account, realm or app names.
+- [Deploy with Intune or Jamf](docs/management.md) and check which settings macOS enforces.
 
 [Security](SECURITY.md) · [Build from source](docs/building.md) · [MIT license](LICENSE)

@@ -101,9 +101,16 @@ expiry alert checks local macOS status every five minutes, at launch, on
 wake and session activation. It retains only the alert decision between checks.
 
 [Managed preferences](docs/management.md) can restrict ticket changes,
-network diagnostics and exports in KerbScope. Other applications and
-system tools remain independent. Managed read-only mode does not suspend
-security updates. A user-initiated diagnostics session temporarily does.
+renewal, app launches, network diagnostics, notifications and exports in
+KerbScope. The optional summary-only export removes history, counts and
+timing. The application list checks the signed bundle ID and target realm.
+Publisher verification and local approval still apply. Other apps and
+system tools remain independent.
+
+Managed read-only mode leaves updates available. A user-initiated diagnostic
+session pauses them. When Intune manages updates, administrators are
+responsible for distributing security fixes. Apply the policy before first
+launch. An installer already staged by Sparkle can still run on quit.
 
 Update checks contact GitHub and its download infrastructure over HTTPS.
 These services can observe the network address, request time and requested
