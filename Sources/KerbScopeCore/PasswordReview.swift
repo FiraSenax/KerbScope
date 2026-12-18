@@ -27,13 +27,20 @@ public struct PasswordReview: Sendable {
         public let login, receipt: Timing
         public let changes: [String]
         public let guidance: String
+        let evidence: Evidence
+    }
+
+    // Only a successful comparison can carry the earlier reading out of the inspector.
+    enum Evidence: Sendable {
+        case compared(ValidationReading)
+        case noBaseline, noAccount, differentScope, stale
     }
 
     public let date: Date
     public let signal: PasswordSignal?
     private let end: Date
     private let scope: Int?
-    private let baseline: State?
+    private let baseline: ValidationReading?
 
     /// A time entered with a minute picker has less precision than a live marker.
     public init?(at date: Date, minutePrecision: Bool = false, signal: PasswordSignal? = nil,
@@ -45,18 +52,19 @@ public struct PasswordReview: Sendable {
         self.signal = signal
         end = self.date.addingTimeInterval(precision)
         scope = previous.providerComparison
-        baseline = previous.accountReported && checkedAt < self.date ? State(previous) : nil
+        baseline = previous.accountReported && checkedAt < self.date ? ValidationReading(previous) : nil
     }
 
     public func compare(_ status: PlatformSSOStatus, startedAt start: Date) -> Comparison {
-        func unavailable(_ reason: String) -> Comparison {
-            Comparison(login: .unknown, receipt: .unknown, changes: [], guidance: reason)
+        func unavailable(_ reason: String, _ evidence: Evidence) -> Comparison {
+            Comparison(login: .unknown, receipt: .unknown, changes: [], guidance: reason, evidence: evidence)
         }
         guard start >= date else {
-            return unavailable("Refresh Status to get a reading after the marker.")
+            return unavailable("Refresh Status to get a reading after the marker.", .stale)
         }
         guard let scope, scope == status.providerComparison else {
-            return unavailable("Account or extension changed, or status is unavailable. Check registration before comparing.")
+            return unavailable("Account or extension changed, or status is unavailable. Check registration before comparing.",
+                               .differentScope)
         }
         func timing(_ value: Date?) -> Timing {
             guard let value else { return .unknown }
@@ -65,11 +73,15 @@ public struct PasswordReview: Sendable {
         }
         let login = timing(status.lastLogin), receipt = timing(status.received)
         let changes: [String]
+        let evidence: Evidence
         if !status.accountReported {
+            evidence = .noAccount
             changes = ["No account identifier reported. Only the current session times are shown."]
         } else if let baseline {
-            changes = State(status).changes(from: baseline)
+            evidence = .compared(baseline)
+            changes = ValidationReading(status).changes(from: baseline)
         } else {
+            evidence = .noBaseline
             changes = ["No reading from before the marker. Only the reported times can be compared."]
         }
         let guidance: String
@@ -86,35 +98,25 @@ public struct PasswordReview: Sendable {
         } else {
             guidance = "The order is unclear. Check the session dates and refresh after sign-in."
         }
-        return Comparison(login: login, receipt: receipt, changes: changes, guidance: guidance)
+        return Comparison(login: login, receipt: receipt, changes: changes, guidance: guidance, evidence: evidence)
     }
+}
 
-    private struct State: Sendable {
-        let registration, session: String
-        let mapping: PlatformTicketMapping?
-
-        init(_ status: PlatformSSOStatus) {
-            registration = status.registrationConfirmed ? "Confirmed" :
-                (status.registration == false ? "Incomplete" : "Unconfirmed")
-            session = status.lifetime.rawValue
-            mapping = status.ticketMapping
-        }
-
-        func changes(from old: State) -> [String] {
-            var result: [String] = []
-            func compare(_ name: String, _ previous: String?, _ current: String?) {
-                if previous != current {
-                    result.append("\(name) · \(previous ?? "Unavailable") → \(current ?? "Unavailable")")
-                }
+private extension ValidationReading {
+    func changes(from old: Self) -> [String] {
+        var result: [String] = []
+        func compare(_ name: String, _ previous: String?, _ current: String?) {
+            if previous != current {
+                result.append("\(name) · \(previous ?? "Unavailable") → \(current ?? "Unavailable")")
             }
-            compare("Registration", old.registration, registration)
-            compare("Session", old.session, session)
-            compare("Cloud import", old.mapping?.cloud.result.rawValue, mapping?.cloud.result.rawValue)
-            compare("Cloud cache", old.mapping?.cloud.cache.rawValue, mapping?.cloud.cache.rawValue)
-            compare("AD import", old.mapping?.onPrem.result.rawValue, mapping?.onPrem.result.rawValue)
-            compare("AD cache", old.mapping?.onPrem.cache.rawValue, mapping?.onPrem.cache.rawValue)
-            compare("Default source", old.mapping?.defaultSource.rawValue, mapping?.defaultSource.rawValue)
-            return result.isEmpty ? ["No change in the reported registration, lifetime category or ticket sources."] : result
         }
+        compare("Registration", old.registration, registration)
+        compare("Session", old.session, session)
+        compare("Cloud import", old.tickets?.cloud.ssoImport, tickets?.cloud.ssoImport)
+        compare("Cloud cache", old.tickets?.cloud.localCache, tickets?.cloud.localCache)
+        compare("AD import", old.tickets?.onPrem.ssoImport, tickets?.onPrem.ssoImport)
+        compare("AD cache", old.tickets?.onPrem.localCache, tickets?.onPrem.localCache)
+        compare("Default source", old.tickets?.defaultSource, tickets?.defaultSource)
+        return result.isEmpty ? ["No change in the reported registration, lifetime category or ticket sources."] : result
     }
 }

@@ -82,22 +82,39 @@ struct SupportPreview: View {
     @Environment(\.dismiss) private var dismiss
     @State private var bundle: SupportBundle?
     @State private var error: String?
+    private let validation: (() async throws -> SupportBundle)?
+
     init(timeline: DiagnosticTimeline) {
         // Keep the preview fixed even when a background read refreshes the presenting view.
+        validation = nil
         let policy = ManagedPolicy.current
         let prepared = policy.allowsExport
             ? try? SupportBundle(timeline: timeline, redacted: policy.requiresRedactedExport) : nil
         _bundle = State(initialValue: prepared)
     }
 
+    init(validation: @escaping () async throws -> SupportBundle) {
+        self.validation = validation
+    }
+
+    private func description(_ bundle: SupportBundle) -> String {
+        if bundle.redacted {
+            return "Your organization limits this file to the latest ticket finding and guidance. It excludes counts, times, events and incident comparisons."
+        }
+        if validation != nil {
+            return "Includes session events, incident comparisons and a fresh local SSO check. An active marker adds relative sign-in times and any comparable earlier state. Counts and timing can reveal activity."
+        }
+        return "This JSON file contains the current read-only session and incident comparisons. It excludes names, paths, exact times and optional check results. Counts and relative times may still reveal activity."
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("Review support bundle", systemImage: "doc.text.magnifyingglass").font(.title2.bold())
+            Label(validation == nil ? "Review support bundle" : "Review validation report",
+                  systemImage: "doc.text.magnifyingglass").font(.title2.bold())
             if let bundle {
-                Text(bundle.summary).fontWeight(.medium)
-                Text(bundle.redacted
-                     ? "Your organization limits this file to the latest ticket finding and guidance. It excludes counts, times, events and incident comparisons."
-                     : "This JSON file contains the current read-only session and incident comparisons. It excludes names, paths, exact times and optional check results. Counts and relative times may still reveal activity.")
+                Text(bundle.validationSummary ?? bundle.summary).fontWeight(.medium)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(description(bundle))
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 ScrollView {
                     Text(verbatim: bundle.preview)
@@ -107,18 +124,34 @@ struct SupportPreview: View {
                 }
                 .frame(height: 268)
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
-            } else {
+            } else if validation == nil {
                 Text("KerbScope could not prepare the support bundle.")
+            } else if error == nil {
+                ProgressView("Checking local Platform SSO status and ticket caches…")
+                    .frame(maxWidth: .infinity, minHeight: 140)
             }
             if let error { Text(error).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
             HStack {
-                Text("Review before sharing. Choose a trusted folder.").font(.callout).foregroundStyle(.secondary)
+                Text("Unencrypted JSON. Review before sharing.").font(.callout).foregroundStyle(.secondary)
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Save Bundle…", action: save).disabled(bundle == nil).buttonStyle(.borderedProminent)
+                Button(validation == nil ? "Save Bundle…" : "Save Report…", action: save)
+                    .disabled(bundle == nil).buttonStyle(.borderedProminent)
             }
         }
         .padding(20).frame(width: 620)
+        .task {
+            guard let validation, bundle == nil else { return }
+            do {
+                bundle = try await validation()
+            } catch DiagnosticModel.ValidationError.contextChanged {
+                error = "The network, session or settings changed during the check. Close this preview and export again."
+            } catch {
+                if !Task.isCancelled {
+                    self.error = "Unable to prepare the report. Check the managed export settings and try again."
+                }
+            }
+        }
     }
 
     private func save() {
@@ -126,7 +159,7 @@ struct SupportPreview: View {
         guard let bundle else { return }
         guard ManagedPolicy.current.permitsDiagnosticExport(redacted: bundle.redacted) else { error = disabled; return }
         let dialog = NSSavePanel()
-        dialog.nameFieldStringValue = "KerbScope-support.json"
+        dialog.nameFieldStringValue = validation == nil ? "KerbScope-support.json" : "KerbScope-validation.json"
         dialog.allowedContentTypes = [.json]
         dialog.message = "Choose a new file name. Existing files are never replaced."
         guard dialog.runModal() == .OK, let url = dialog.url else { return }
@@ -137,7 +170,7 @@ struct SupportPreview: View {
         } catch CocoaError.fileWriteFileExists {
             error = "That file already exists. Choose a new name."
         } catch {
-            self.error = "Unable to save the bundle. Choose a writable folder and try again."
+            self.error = "Unable to save the file. Check the export settings and choose a writable folder."
         }
     }
 }

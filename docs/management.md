@@ -76,12 +76,12 @@ Exit 64 indicates a usage error, including `--policy` on 0.7.0-rc.3.
 | `ManagedAutomaticSwitching` | Boolean | True requires a managed realm. A managed realm alone turns automation off. False disables automatic maintenance of the preferred realm. |
 | `ManagedCheckInterval` | Integer | 15–300 seconds outside diagnostics. By default the app selects 30 or 120 seconds. Diagnostic sessions always sample every 15 seconds. Ticket deadlines can trigger an earlier check. |
 | `ManagedAllowNetworkChecks` | Boolean | False blocks optional DNS, clock and TLS diagnostics. Renewal inherits this value unless explicitly configured. |
-| `ManagedAllowExport` | Boolean | False disables text and JSON exports and CLI `--diagnose`. True allows a local export. No report is sent by the app. |
+| `ManagedAllowExport` | Boolean | False disables text reports, support bundles, validation reports and CLI `--diagnose`. True allows local exports subject to the summary restriction below. No report is sent by the app. |
 | `ManagedAllowTicketRenewal` | Boolean | Controls user-confirmed renewal of the default ticket and renewal before app launch. True allows contact with the Kerberos server even when optional network diagnostics are off. Read-only and realm restrictions still apply. |
 | `ManagedAllowedApplications` | Dictionary of strings | Map each exact, case-sensitive signed bundle ID to one DNS-style realm. Realm matching ignores ASCII case. An empty dictionary blocks all app launches through KerbScope. Omit the key to keep the usual app choices. |
 | `ManagedUpdateManagement` | String | `user` (default) or `sparkle` allows the built-in updater and preserves the user's scheduling and installation choices. `intune` disables in-app checks and leaves deployment to IT. |
 | `ManagedUpdateChannel` | String | `stable` restricts updates to releases. `rc` also includes release candidates. Applies only to the built-in updater. |
-| `ManagedRequireRedactedExport` | Boolean | True limits text, JSON and CLI reports to the current read-only finding and guidance. History, timing, incident details and counts are omitted. The JSON evidence arrays stay empty. |
+| `ManagedRequireRedactedExport` | Boolean | True disables [validation reports](usage.md#export-a-validation-report) and limits text reports, support bundles and CLI diagnostics to the current read-only finding and guidance. History, timing, incident details and counts are omitted. The support bundle evidence arrays stay empty. |
 | `ManagedNotificationsEnabled` | Boolean | False blocks all KerbScope alerts, including test alerts. True still requires per-alert opt-in and macOS permission. |
 | `ManagedExpiryWarningMinutes` | Integer | 1–1440 minutes before the default ticket expires. Defaults to 10. |
 | `ManagedPlatformSSOFailureThreshold` | Integer | 1–12 consecutive reports confirming an expired session that requires sign-in. Defaults to 1. An unreadable or ambiguous report interrupts the count. |

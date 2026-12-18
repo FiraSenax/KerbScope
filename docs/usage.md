@@ -63,7 +63,8 @@ receipt alone cannot confirm which account an application is using.
   The format can change. If details are missing, check **System Settings →
   Users & Groups** and your [Platform SSO deployment](https://support.apple.com/guide/deployment/dep7bbb05313/web).
   No configuration reported can also mean registration is incomplete.
-  The inspector keeps these details out of exports and notifications.
+  Raw output, keys and exact dates stay out of exports and notifications.
+  Use a [validation report](#export-a-validation-report) to share status categories.
 
 ### Check what changed after a password reset
 
@@ -214,14 +215,37 @@ results. The separate Platform SSO window offers more detail.
   Review the entire JSON document before saving. Version 1 uses relative
   offsets and ticket categories. The file is unencrypted and saved locally
   under a new name. Share it through an approved channel only.
-- An organization can disable export or limit both formats to the latest
-  read-only finding and a suggested next step. This also applies to CLI
-  diagnostic reports.
+- **Export → Export Validation Report…** adds a [fresh Platform SSO check](#export-a-validation-report)
+  to the session and incident comparisons in one JSON file.
+- An organization can disable exports or restrict the text report, support
+  bundle and CLI diagnostics to the latest read-only finding and a suggested
+  next step. Either restriction disables validation reports.
 
 Opening the menu displays the last completed observation. **Check Again** is
 a fresh read. Other software can still change the default. For the earliest
 possible observation use the standalone command below before starting a
 configured menu app.
+
+### Export a validation report
+
+1. Choose **Start Read-Only Diagnostics…**. For a [password reset comparison](#check-what-changed-after-a-password-reset),
+   open **Platform SSO Status…** before the change, choose **Mark Now**
+   when it happens and keep that window open until the preview appears.
+   **Mark Problem** in Diagnostics marks an incident only.
+2. Reproduce the issue, then choose **Export → Export Validation Report…**
+   in Diagnostics. KerbScope reads Platform SSO and the local ticket caches
+   again even if you ran **Health → Check SSO**. Review the SSO health,
+   registration and session lifetime categories. When available, check the
+   cloud and AD imports, cache states, default source and counts of unmapped
+   caches and unclassified imports. If the network or session changes during
+   the check, close the preview and export again.
+3. With a reset marker, check whether the last login and token receipt came
+   before or after it. The report distinguishes a user-entered time from an
+   unverified signal and includes the earlier state only when comparable.
+   Timing alone cannot establish why a sign-in failed.
+4. Review the frozen JSON preview before saving. The file is unencrypted.
+   KerbScope saves it locally and never uploads it. Share it only through
+   an approved channel.
 
 ## Command line
 

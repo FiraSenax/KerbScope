@@ -85,8 +85,8 @@ for local names. **Check clock** sends an HTTPS HEAD request to www.apple.com.
 opens a TLS connection on TCP port 443. The server sees a connection and
 the TLS server name. macOS can contact certificate services. KerbScope
 sends no HTTP request or client identity during this check. Results are
-hints and cannot authenticate a domain controller. Optional test outcomes
-and saved reference snapshots stay in memory and are excluded from exports.
+hints and cannot authenticate a domain controller. Network test outcomes
+and references saved in **Compare** stay in memory and are excluded from exports.
 The global problem marker registers one shortcut in read-only mode and
 does not record keystrokes.
 
@@ -104,8 +104,16 @@ Starting with 0.7.1, the inspector and **Check SSO** match Platform SSO imports
 against the local cache list in memory. Only categories and counts remain in
 the mapping. A process-local comparison value helps detect changes of
 provider or reported account. The optional expiry monitor does not request
-the cache list. Password reset markers, comparisons and ticket mappings are
-excluded from exports. Closing the inspector clears its marker and comparison.
+the cache list. Closing the inspector clears its marker and comparison.
+
+Only **[Export Validation Report…](docs/usage.md#export-a-validation-report)**
+adds a fresh local SSO and ticket check to the support bundle data. It includes
+status categories and counts. An active password reset marker adds its source,
+relative login and token receipt timing, and any comparable prior state.
+The file excludes accounts, provider identifiers, keys, token contents,
+exact dates and raw command output. Review the frozen plaintext JSON before
+saving. Closing the inspector cannot change a prepared preview or saved file.
+Disabling exports or requiring summary-only exports blocks this report.
 
 While the inspector is open it listens for three password change or sync
 signals from the Kerberos SSO extension. [Distributed notifications are untrusted](https://developer.apple.com/documentation/foundation/distributednotificationcenter).

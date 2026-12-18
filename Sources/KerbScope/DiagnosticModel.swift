@@ -4,8 +4,10 @@ import SwiftUI
 
 @MainActor
 final class DiagnosticModel: ObservableObject {
+    enum ValidationError: Error { case contextChanged }
+
     enum Sheet: String, Identifiable {
-        case endpoint, support
+        case endpoint, support, validation
         var id: String { rawValue }
     }
 
@@ -44,10 +46,19 @@ final class DiagnosticModel: ObservableObject {
     // Ask the delegate for the live policy. Never save an account, cache or realm in a reference.
     var policy: () -> TicketSession = { TicketSession() }
     var capture: () -> Void = {}
+    var activeReview: () -> PasswordReview? = { nil }
+    private let readSSO: @Sendable () async -> PlatformSSOStatus
+    private var checkContext = UUID()
     private var probe: Task<Void, Never>?
     private var expiration: Task<Void, Never>?
     private var defaultChanges = 0
     private var changesAtBaseline = 0
+
+    init(readSSO: @escaping @Sendable () async -> PlatformSSOStatus = {
+        await Task.detached(priority: .userInitiated) { PlatformSSOStatus.read(checkTickets: true) }.value
+    }) {
+        self.readSSO = readSSO
+    }
 
     var health: IdentityHealth? {
         guard let sample else { return nil }
@@ -109,6 +120,7 @@ final class DiagnosticModel: ObservableObject {
     }
 
     func invalidateChecks() {
+        checkContext = UUID()
         if sheet == .endpoint { sheet = nil }
         probe?.cancel()
         probe = nil
@@ -136,10 +148,29 @@ final class DiagnosticModel: ObservableObject {
     }
 
     func checkSSO() {
-        run {
-            let status = await Task.detached(priority: .userInitiated) { PlatformSSOStatus.read(checkTickets: true) }.value
-            return .sso(status)
+        run { [readSSO] in .sso(await readSSO()) }
+    }
+
+    /// Only the validation sheet requests this reading. Use the same observation for
+    /// the mapping and the marker comparison, without retaining an inspector snapshot.
+    func prepareValidation() async throws -> SupportBundle {
+        func checkPermission() throws {
+            try Task.checkCancellation()
+            guard sheet == .validation, policy().readOnly,
+                  ManagedPolicy.current.permitsDiagnosticExport(redacted: false) else {
+                throw CocoaError(.fileWriteNoPermission)
+            }
         }
+        try checkPermission()
+        let context = checkContext
+        let startedAt = Date()
+        let status = await readSSO()
+        try checkPermission()
+        // A network or login change can land between the SSO and ticket cache reads.
+        guard context == checkContext else { throw ValidationError.contextChanged }
+        return try SupportBundle.validation(timeline: timeline, status: status, review: activeReview(),
+                                            startedAt: startedAt,
+                                            build: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String)
     }
 
     private enum Check: Sendable {
