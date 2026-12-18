@@ -42,7 +42,7 @@ receipt alone cannot confirm which account an application is using.
 
 - Check device registration, login and user configuration, sign-in method,
   token receipt and expiry times and reported Kerberos import results.
-  **Current** describes the observed SSO session. Confirm the default
+  **SSO session current** describes the observed SSO session. Confirm the default
   ticket in the menu and the actual sign-in in the affected application.
 - **SSO extension** identifies Microsoft Entra, Okta Verify or Omnissa
   Workspace ONE when the reported extension identifier matches. Conflicting
@@ -64,6 +64,48 @@ receipt alone cannot confirm which account an application is using.
   Users & Groups** and your [Platform SSO deployment](https://support.apple.com/guide/deployment/dep7bbb05313/web).
   No configuration reported can also mean registration is incomplete.
   The inspector keeps these details out of exports and notifications.
+
+### Check what changed after a password reset
+
+Open **Platform SSO Status…** before the reset when possible. Leave the
+window open during the investigation.
+
+1. Choose **Mark Now** when the change happens, or **Earlier Reset…** to
+   enter the local time of a reset performed by a helpdesk. No password
+   is needed. A time entered to the minute leaves the order within that
+   minute uncertain.
+2. Compare the last reported login and token receipt with the marker.
+   When a reading predates the marker and both readings identify the same
+   account and extension, KerbScope also shows changes to registration,
+   session lifetime, ticket imports, caches and default source.
+3. Use **Refresh Status** after signing in again. A new receipt can be a
+   background refresh. Check the actual account in the affected app.
+   **Clear** removes the marker. Closing the window clears the investigation.
+
+While this window is open, a [Kerberos SSO extension signal](https://www.apple.com/business/docs/site/Kerberos_Single_Sign_on_Extension_User_Guide.pdf#page=11)
+can suggest a time for an AD password change or a local password sync.
+Choose **Compare since signal** only if you recognize the event. Any local
+sender can post a signal. A remote reset may produce none. The comparison
+shows the order of observations and cannot establish the cause of a failure.
+
+### Distinguish Entra cloud and on-premises AD tickets
+
+Use **Platform SSO Status…** or **Health → Check SSO**. The Kerberos
+tickets panel compares two local readings taken at the time shown.
+
+- **SSO import** uses the [Microsoft Entra ticket mappings](https://learn.microsoft.com/en-us/entra/identity/devices/device-join-macos-platform-single-sign-on-kerberos-configuration#testing-kerberos-sso)
+  reported for the user. `tgt_cloud` identifies the cloud import and
+  `tgt_ad` identifies the on-premises AD import.
+- **Local cache** checks whether that successful import matches a unique
+  macOS cache with the same identifier, realm and, when reported, principal.
+  An imported ticket may have expired or disappeared.
+- **Default at this check** identifies the matched source of the default
+  cache. Missing, ambiguous or conflicting evidence leaves it unmapped.
+  The overview's **Other realms** includes all non-Entra realms. A preferred
+  realm alone cannot establish that an AD ticket was imported.
+
+Refresh after switching tickets. A match cannot establish which account
+a running browser, SAP GUI or another client is using.
 
 ## Investigate a hybrid Mac
 
@@ -123,8 +165,9 @@ Each check runs only when requested. A network or session change, wake,
 resuming switching or five minutes of elapsed time invalidates current
 results. The separate Platform SSO window offers more detail.
 
-- **Check SSO** reads the local macOS report and keeps only its status in
-  diagnostics.
+- **Check SSO** reads the local macOS report and cache list. Diagnostics
+  keeps the health status and [ticket categories](#distinguish-entra-cloud-and-on-premises-ad-tickets)
+  until the check expires. The timeline records only the health result.
 - **Check DNS** queries `_kerberos._udp` and `_kerberos._tcp` SRV records
   for the preferred DNS realm. Only use this on a network where sharing
   the realm with the configured DNS resolver is allowed. A `.local` realm

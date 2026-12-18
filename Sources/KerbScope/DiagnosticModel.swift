@@ -34,6 +34,7 @@ final class DiagnosticModel: ObservableObject {
     @Published private(set) var baselineDate: Date?
     @Published private(set) var sample: DiagnosticSnapshot?
     @Published private var platform: PlatformSSOStatus.Health?
+    @Published private(set) var ticketMapping: PlatformTicketMapping?
     @Published private var dns: DNSResult?
     @Published private var clock: ClockResult?
     @Published private(set) var lastSSO: Date?
@@ -115,6 +116,7 @@ final class DiagnosticModel: ObservableObject {
         expiration?.cancel()
         expiration = nil
         platform = nil
+        ticketMapping = nil
         dns = nil
         clock = nil
         lastSSO = nil
@@ -135,27 +137,41 @@ final class DiagnosticModel: ObservableObject {
 
     func checkSSO() {
         run {
-            let status = await Task.detached(priority: .userInitiated) { PlatformSSOStatus.read().health }.value
+            let status = await Task.detached(priority: .userInitiated) { PlatformSSOStatus.read(checkTickets: true) }.value
             return .sso(status)
         }
     }
 
-    private func run(_ check: @escaping @Sendable () async -> DiagnosticTimeline.Event) {
+    private enum Check: Sendable {
+        case dns(DNSResult), clock(ClockResult), sso(PlatformSSOStatus)
+    }
+
+    private func run(_ check: @escaping @Sendable () async -> Check) {
         guard !checking, policy().readOnly else { return }
         checking = true
         probe = Task { [weak self] in
             guard !Task.isCancelled else { return }
-            let event = await check()
+            let result = await check()
             guard !Task.isCancelled, let self else { return }
             checking = false
             let session = policy()
             guard session.readOnly else { return }
             let now = Date()
-            switch event {
-            case .dns(let result): dns = result; lastDNS = now
-            case .clock(let result): clock = result; lastClock = now
-            case .sso(let result): platform = result; lastSSO = now
-            default: return
+            let event: DiagnosticTimeline.Event
+            switch result {
+            case .dns(let value):
+                dns = value
+                lastDNS = now
+                event = .dns(value)
+            case .clock(let value):
+                clock = value
+                lastClock = now
+                event = .clock(value)
+            case .sso(let status):
+                platform = status.health
+                ticketMapping = status.ticketMapping
+                lastSSO = now
+                event = .sso(status.health)
             }
             timeline.note(event, session: session, at: now, running: clients.count)
             scheduleExpiration()
@@ -173,7 +189,7 @@ final class DiagnosticModel: ObservableObject {
             let cutoff = max(first, Date().addingTimeInterval(-300))
             if let date = lastDNS, date <= cutoff { dns = nil; lastDNS = nil }
             if let date = lastClock, date <= cutoff { clock = nil; lastClock = nil }
-            if let date = lastSSO, date <= cutoff { platform = nil; lastSSO = nil }
+            if let date = lastSSO, date <= cutoff { platform = nil; ticketMapping = nil; lastSSO = nil }
             scheduleExpiration()
         }
     }

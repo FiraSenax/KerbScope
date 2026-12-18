@@ -9,7 +9,7 @@ export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 swift test
 python3 -I scripts/test-release.py
 python3 -I scripts/test-sbom.py
-scripts/build-app.sh 0.7.0
+scripts/build-app.sh 0.7.1
 scripts/test-update.sh
 scripts/build-dmg.sh
 scripts/verify.sh

@@ -18,27 +18,32 @@ public struct PlatformSSOStatus: Sendable {
     public let keys: [Field]
     /// Based on the configured extension. Never infer the provider from installed apps or a realm.
     public private(set) var providerName: String?
+    public private(set) var ticketMapping: PlatformTicketMapping?
     public private(set) var requiresUserSignIn = false
     /// Registration evidence only. macOS decides whether to offer a token refresh.
     public private(set) var registrationConfirmed = false
-    fileprivate var registration: Bool?
-    fileprivate var providerComparison: Int?
-    fileprivate var received: Date?
-    fileprivate var lifetime: Lifetime = .unknown
+    var registration: Bool?
+    var providerComparison: Int?
+    var accountReported = false
+    var received: Date?
+    var lastLogin: Date?
+    var lifetime: Lifetime = .unknown
 
-    fileprivate enum Lifetime: String, Sendable {
+    enum Lifetime: String, Sendable {
         case current = "Within lifetime", expired = "Expired", unknown = "Expiry unknown"
     }
 
-    public static func read() -> Self {
+    public static func read(checkTickets: Bool = false) -> Self {
         guard let output = try? KerberosCommand.platformState.run() else {
             return Self(health: .unavailable, summary: "macOS could not provide a complete status report.",
                         configuration: [], session: [], keys: [])
         }
-        return parse(output, now: Date())
+        // The background expiry monitor never requests a cache list.
+        let tickets = checkTickets ? try? Kerberos.list() : nil
+        return parse(output, now: Date(), tickets: tickets)
     }
 
-    static func parse(_ output: String, now: Date) -> Self {
+    static func parse(_ output: String, now: Date, tickets: [Credential]? = nil) -> Self {
         guard let report = Report(output) else {
             return Self(health: .unknown, summary: "The macOS report is incomplete or uses an unfamiliar format.",
                         configuration: [], session: [], keys: [])
@@ -53,7 +58,7 @@ public struct PlatformSSOStatus: Sendable {
         }
         let registered = device?.registrationCompleted
         let state = user?.state == "POUserStateNormal (0)"
-        let provider = ExtensionEvidence([device, login, user].compactMap { $0 })
+        let provider = ExtensionEvidence([device, login, user].compactMap { $0 }, account: user?.uniqueIdentifier?.value)
         var fields = [Field("SSO extension", provider.description)] + config
         fields.append(Field("Device registration", registered.map { $0 ? "Completed" : "Incomplete" } ?? "Unknown"))
         fields.append(Field("User state", state ? "Normal" : "Unconfirmed"))
@@ -75,12 +80,16 @@ public struct PlatformSSOStatus: Sendable {
             if let flag = dates?.expired, flag != (expiry <= now) { return .unknown }
             return expiry <= now ? .expired : .current
         } ?? .unknown
+        let lastLogin = parseDate(user?.lastLoginDate).flatMap { $0 <= now ? $0 : nil }
         var session = [Field("SSO tokens", lifetime.rawValue)]
         for (label, date) in [("Received", dates?.received), ("Expires", dates?.expiration),
-                              ("Last login", parseDate(user?.lastLoginDate))] {
+                              ("Last login", lastLogin)] {
             if let date { session.append(Field(label, display(date))) }
         }
         let imports = user?.kerberosStatus ?? []
+        let mapping = provider.isEntra || !imports.isEmpty
+            ? PlatformTicketMapping(imports: imports, tickets: tickets, at: now, trusted: provider.isEntra)
+            : nil
         let imported = imports.filter { $0.importSuccessful == true }.count
         let failures = imports.filter { $0.failedToConnect == true }.count
         if !imports.isEmpty {
@@ -115,10 +124,12 @@ public struct PlatformSSOStatus: Sendable {
             result = (.unknown, "macOS did not confirm a consistent registration and current SSO session.")
         }
         return Self(health: result.0, summary: result.1, configuration: fields, session: session,
-                    keys: report.keyDetails(now: now), providerName: provider.name, requiresUserSignIn: needsSignIn,
+                    keys: report.keyDetails(now: now), providerName: provider.name, ticketMapping: mapping,
+                    requiresUserSignIn: needsSignIn,
                     registrationConfirmed: registrationConfirmed, registration: registered,
-                    providerComparison: provider.comparison,
-                    received: registrationConfirmed && lifetime != .unknown ? dates?.received : nil, lifetime: lifetime)
+                    providerComparison: provider.comparison, accountReported: user?.uniqueIdentifier?.value != nil,
+                    received: registrationConfirmed && lifetime != .unknown ? dates?.received : nil,
+                    lastLogin: registrationConfirmed ? lastLogin : nil, lifetime: lifetime)
     }
 }
 
@@ -212,9 +223,6 @@ private struct Configuration: Decodable {
     // Record the presence of a non-null field only, without decoding its payload.
     struct Reference: Decodable { init(from decoder: Decoder) {} }
     let _deviceSigningKeyData, _deviceEncryptionKeyData, _sepKeyData: Reference?
-    struct Import: Decodable {
-        let importSuccessful, exchangeRequired, failedToConnect: Bool?
-    }
     let registrationCompleted, sharedDeviceKeys: Bool?
     let extensionIdentifier, teamIdentifier: String?
     let deviceSigningCertificate: SigningCertificate?
@@ -223,7 +231,20 @@ private struct Configuration: Decodable {
     let pendingSigningAlgorithm, pendingEncryptionAlgorithm: String?
     let lastSigningKeyChange, lastEncryptionKeyChange: String?
     let signingPublicKey, encryptionPublicKey: String?
-    let kerberosStatus: [Import]?
+    let kerberosStatus: [PlatformTicketImport]?
+    struct ComparisonID: Decodable {
+        let value: Int?
+        init(from decoder: Decoder) throws {
+            guard let text = try? decoder.singleValueContainer().decode(String.self),
+                  !text.isEmpty, text.utf8.count <= 512,
+                  text.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil else {
+                value = nil
+                return
+            }
+            value = text.hashValue
+        }
+    }
+    let uniqueIdentifier: ComparisonID?
 
     static let methods = [
         "POLoginTypeUserSecureEnclaveKey (2)": "Secure Enclave key",
@@ -246,10 +267,11 @@ private struct ExtensionEvidence {
     ]
     let name: String?
     let conflicting: Bool
+    let isEntra: Bool
     let description: String
     let comparison: Int?
 
-    init(_ configurations: [Configuration]) {
+    init(_ configurations: [Configuration], account: Int?) {
         let extensions = Set(configurations.compactMap(\.extensionIdentifier))
         let teams = Set(configurations.compactMap(\.teamIdentifier))
         let provider = extensions.first.flatMap { Self.providers[$0] }
@@ -260,8 +282,11 @@ private struct ExtensionEvidence {
         var hasher = Hasher()
         hasher.combine(extensions.first)
         hasher.combine(teams.first)
+        // Keep comparisons within the same reported account without retaining its identifier.
+        hasher.combine(account)
         comparison = conflicting ? nil : hasher.finalize()
         name = conflicting ? nil : provider?.0
+        isEntra = !conflicting && extensions.first == "com.microsoft.CompanyPortalMac.ssoextension"
         if conflicting { description = "Conflicting identifiers" }
         else if let name { description = name }
         else { description = extensions.isEmpty ? "Identifier not reported" : "Unrecognized identifier" }

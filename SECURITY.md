@@ -100,6 +100,19 @@ up to 12 readings until the window closes. The separate optional
 expiry alert checks local macOS status every five minutes, at launch, on
 wake and session activation. It retains only the alert decision between checks.
 
+Starting with 0.7.1, the inspector and **Check SSO** match Platform SSO imports
+against the local cache list in memory. Only categories and counts remain in
+the mapping. A process-local comparison value helps detect changes of
+provider or reported account. The optional expiry monitor does not request
+the cache list. Password reset markers, comparisons and ticket mappings are
+excluded from exports. Closing the inspector clears its marker and comparison.
+
+While the inspector is open it listens for three password change or sync
+signals from the Kerberos SSO extension. [Distributed notifications are untrusted](https://developer.apple.com/documentation/foundation/distributednotificationcenter).
+KerbScope ignores their payloads. A signal can suggest a comparison time.
+It cannot trigger a check, change a ticket or confirm that a reset occurred.
+KerbScope never asks for your password.
+
 [Managed preferences](docs/management.md) can restrict ticket changes,
 renewal, app launches, network diagnostics, notifications and exports in
 KerbScope. The optional summary-only export removes history, counts and

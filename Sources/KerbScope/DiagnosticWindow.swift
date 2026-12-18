@@ -215,6 +215,9 @@ struct DiagnosticsView: View {
                 }
                 .padding(.horizontal, 6)
             }
+            if let mapping = model.ticketMapping, let date = model.lastSSO {
+                PlatformTicketsView(mapping: mapping, date: date)
+            }
             HStack {
                 Text("Optional checks expire after five minutes, a network change or wake.")
                     .font(.callout).foregroundStyle(.secondary)
@@ -247,7 +250,7 @@ struct DiagnosticsView: View {
                 case .clock:
                     Text(verbatim: "Uses HTTPS to www.apple.com for a rough time comparison.").font(.callout)
                 case .sso:
-                    Text("Reads the local macOS status.").font(.callout)
+                    Text("Compares Platform SSO imports with local ticket caches.").font(.callout)
                 case .clients:
                     if !model.clients.isEmpty {
                         Text(model.clients.joined(separator: "  ·  ")).font(.callout.weight(.medium))
