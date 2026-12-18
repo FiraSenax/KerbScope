@@ -61,6 +61,9 @@ final class PlatformSSOWindow: NSWindow {
 private final class PlatformSSOModel: NSObject, ObservableObject {
     @Published private(set) var snapshot: (status: PlatformSSOStatus, date: Date)?
     @Published private(set) var reading = false
+    @Published private(set) var shared: SharedKerberosSettings?
+    @Published private(set) var checkingSettings = false
+    private var settingsTask: Task<Void, Never>?
     @Published private(set) var history = PlatformSSOHistory()
     @Published private(set) var settingsUnavailable = false
     @Published private(set) var returnCheck = PlatformSSOReturnCheck()
@@ -122,10 +125,31 @@ private final class PlatformSSOModel: NSObject, ObservableObject {
         if returnCheck.handle(event) { refresh() }
     }
 
+    func checkSettings() {
+        guard !reading, !checkingSettings else { return }
+        checkingSettings = true
+        shared = nil
+        settingsTask = Task {
+            let result = await SharedKerberosSettings.read()
+            guard !Task.isCancelled else { return }
+            shared = result
+            checkingSettings = false
+            settingsTask = nil
+        }
+    }
+
+    private func clearSettings() {
+        settingsTask?.cancel()
+        settingsTask = nil
+        checkingSettings = false
+        shared = nil
+    }
+
     func refresh() {
         _ = returnCheck.handle(.cancel)
         settingsUnavailable = false
         guard !reading else { return }
+        clearSettings()
         reading = true
         readingStarted = Date()
         request = Task {
@@ -141,6 +165,7 @@ private final class PlatformSSOModel: NSObject, ObservableObject {
     }
 
     func clear() {
+        clearSettings()
         listening = false
         DistributedNotificationCenter.default().removeObserver(self)
         clearReview()
@@ -190,6 +215,10 @@ private struct PlatformSSOView: View {
                             if let mapping = status.ticketMapping {
                                 PlatformTicketsView(mapping: mapping, date: date)
                             }
+                            if let configuration = status.kerberosConfiguration {
+                                KerberosConfigurationView(configuration: configuration)
+                            }
+                            sharedSettings
                             renewal(status)
                             history
                             section("Session", symbol: "clock", fields: status.session)
@@ -211,6 +240,27 @@ private struct PlatformSSOView: View {
                 .padding(.horizontal, 20).padding(.vertical, 12)
         }
         .textSelection(.disabled)
+    }
+
+    private var sharedSettings: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("Kerberos SSO extension", systemImage: "network").font(.headline)
+                Spacer()
+                if model.checkingSettings { ProgressView().controlSize(.small) }
+                Button("Check Settings", action: model.checkSettings)
+                    .disabled(model.reading || model.checkingSettings)
+            }
+            Text("Check up to four configured realms. Missing values are unknown. Validation reports have a separate option for this check.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let shared = model.shared {
+                Text(shared.summary).fixedSize(horizontal: false, vertical: true)
+                ForEach(shared.realms.indices, id: \.self) { index in
+                    let realm = shared.realms[index]
+                    section(realm.label, symbol: "checklist", fields: realm.fields)
+                }
+            }
+        }
     }
 
     private var passwordReview: some View {

@@ -1,6 +1,60 @@
 import KerbScopeCore
 import SwiftUI
 
+struct KerberosConfigurationView: View {
+    let configuration: KerberosConfiguration
+
+    var body: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(configuration.summary).fontWeight(.medium)
+                Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 6) {
+                    GridRow {
+                        Text("Platform SSO")
+                        Text("Entra cloud")
+                        Text("On-premises AD")
+                    }
+                    .font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                    Divider()
+                    row("Login mapping", \.mapping)
+                    row("Exchange required", \.exchangeRequired)
+                    row("Import successful", \.importSuccessful)
+                    row("Connection failed", \.connectionFailed)
+                }
+                if let count = configuration.unclassifiedMappings, count > 0 {
+                    Text("Unclassified mappings · \(count)")
+                }
+                Text("Login mappings describe the provider configuration. Exchange and import results come from the user status. Check local tickets separately.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            .padding(6).frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+        } label: {
+            Label("Kerberos configuration", systemImage: "slider.horizontal.3").font(.headline)
+        }
+    }
+
+    private func row(_ title: String, _ path: KeyPath<KerberosConfiguration.Source, String>) -> some View {
+        GridRow {
+            Text(title)
+            value(configuration.cloud[keyPath: path], path)
+            value(configuration.onPrem[keyPath: path], path)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(title), Entra cloud \(configuration.cloud[keyPath: path]), on-premises AD \(configuration.onPrem[keyPath: path])")
+    }
+
+    @ViewBuilder private func value(_ text: String, _ path: KeyPath<KerberosConfiguration.Source, String>) -> some View {
+        if (path == \.connectionFailed && text == "Yes") || (path == \.importSuccessful && text == "No") {
+            Label { Text(text).fontWeight(.medium) } icon: {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            }
+        } else {
+            Text(text)
+        }
+    }
+}
+
 /// A point-in-time match. The diagnostics window can have a more recent, independent ticket poll.
 struct PlatformTicketsView: View {
     let mapping: PlatformTicketMapping

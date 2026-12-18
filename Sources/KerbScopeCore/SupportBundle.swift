@@ -9,26 +9,26 @@ extension ManagedPolicy {
 }
 
 /// A frozen, reviewable snapshot. Only the allowlisted presentation fields below are encodable.
-/// Keep Date, Credential, network probe outcomes and client names outside the document.
+/// Keep Date, Credential, network probe outcomes and user-supplied names outside the document.
 public struct SupportBundle: Sendable {
-    private struct Document: Encodable {
+    private struct Document: Encodable, Sendable {
         let schemaVersion: Int
         let summary: String
         let nextStep: String
         let observations: [String]
         let incidents: [Incident]
         let limits: String
-        let validation: ValidationReport?
+        var validation: ValidationReport?
     }
 
-    private struct Incident: Encodable {
+    private struct Incident: Encodable, Sendable {
         let event: String
         let summary: String
         let nextStep: String
         let readings: [Reading]
     }
 
-    private struct Reading: Encodable {
+    private struct Reading: Encodable, Sendable {
         let stage: String
         let offsetSeconds: Int?
         let observation: String
@@ -36,8 +36,22 @@ public struct SupportBundle: Sendable {
 
     public let summary: String
     public let validationSummary: String?
-    public let preview: String
+    private var document: Document
+    public private(set) var preview: String
     public let redacted: Bool
+
+    /// An explicit opt-in produces a second preview from the same frozen observations.
+    public func including(software: SoftwareSnapshot? = nil, sharedSettings: SharedKerberosSettings? = nil,
+                          policy: ManagedPolicy = .current) throws -> Self {
+        guard !redacted, document.validation != nil, policy.permitsDiagnosticExport(redacted: false) else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        var result = self
+        result.document.validation?.software = software
+        result.document.validation?.sharedKerberosSettings = sharedSettings
+        result.preview = try Self.encode(result.document)
+        return result
+    }
 
     public init(timeline: DiagnosticTimeline, redacted: Bool = ManagedPolicy.current.requiresRedactedExport) throws {
         try self.init(timeline: timeline, redacted: redacted, validation: nil)
@@ -72,16 +86,20 @@ public struct SupportBundle: Sendable {
         if validation != nil {
             limits += " Validation uses a separate local SSO check. A marker cannot confirm a reset or sign-in."
         }
-        let document = Document(
+        document = Document(
             schemaVersion: validation == nil ? 1 : 2,
             summary: summary, nextStep: incidents.last?.nextStep ?? latest.guidance,
             observations: redacted ? [] : DiagnosticTimeline.reportLines(timeline.readOnlySession),
             incidents: incidents,
             limits: limits, validation: validation
         )
+        preview = try Self.encode(document)
+    }
+
+    private static func encode(_ document: Document) throws -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        preview = String(decoding: try encoder.encode(document), as: UTF8.self) + "\n"
+        return String(decoding: try encoder.encode(document), as: UTF8.self) + "\n"
     }
 
     /// Publish only a complete file. RENAME_EXCL refuses existing names, including symlinks,

@@ -69,7 +69,10 @@ struct ValidationReport: Encodable, Sendable {
     let appVersion: String?
     let health: String
     let current: ValidationReading
+    let kerberosConfiguration: KerberosConfiguration?
     let passwordReset: Reset?
+    var software: SoftwareSnapshot?
+    var sharedKerberosSettings: SharedKerberosSettings?
 
     init(status: PlatformSSOStatus, review: PasswordReview?, startedAt: Date, build: String?) {
         appVersion = build.flatMap(UpdatePolicy.releaseVersion(forBuild:))
@@ -81,6 +84,7 @@ struct ValidationReport: Encodable, Sendable {
         case .unavailable: health = "Unavailable"
         }
         current = ValidationReading(status)
+        kerberosConfiguration = status.kerberosConfiguration
         passwordReset = review.map { Reset($0, result: $0.compare(status, startedAt: startedAt)) }
     }
 }

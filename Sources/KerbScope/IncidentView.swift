@@ -82,19 +82,40 @@ struct SupportPreview: View {
     @Environment(\.dismiss) private var dismiss
     @State private var bundle: SupportBundle?
     @State private var error: String?
+    private struct Options: Equatable {
+        var software = false
+        var settings = false
+    }
+
+    @State private var options = Options()
+    @State private var additional: SupportBundle?
+    @State private var software: SoftwareSnapshot?
+    @State private var settings: SharedKerberosSettings?
     private let validation: (() async throws -> SupportBundle)?
+    private let softwareCheck: (() async throws -> SoftwareSnapshot)?
+    private let settingsCheck: (() async throws -> SharedKerberosSettings)?
+    private var selected: SupportBundle? {
+        if options == Options() { return bundle }
+        return additional
+    }
 
     init(timeline: DiagnosticTimeline) {
         // Keep the preview fixed even when a background read refreshes the presenting view.
         validation = nil
+        softwareCheck = nil
+        settingsCheck = nil
         let policy = ManagedPolicy.current
         let prepared = policy.allowsExport
             ? try? SupportBundle(timeline: timeline, redacted: policy.requiresRedactedExport) : nil
         _bundle = State(initialValue: prepared)
     }
 
-    init(validation: @escaping () async throws -> SupportBundle) {
+    init(validation: @escaping () async throws -> SupportBundle,
+         softwareCheck: (() async throws -> SoftwareSnapshot)? = nil,
+         settingsCheck: (() async throws -> SharedKerberosSettings)? = nil) {
         self.validation = validation
+        self.softwareCheck = softwareCheck
+        self.settingsCheck = settingsCheck
     }
 
     private func description(_ bundle: SupportBundle) -> String {
@@ -102,7 +123,7 @@ struct SupportPreview: View {
             return "Your organization limits this file to the latest ticket finding and guidance. It excludes counts, times, events and incident comparisons."
         }
         if validation != nil {
-            return "Includes session events, incident comparisons and a fresh local SSO check. An active marker adds relative sign-in times and any comparable earlier state. Counts and timing can reveal activity."
+            return "Includes the session, incident comparisons and a fresh SSO check with Kerberos configuration. An active marker adds reset timing. Counts and timing can reveal activity."
         }
         return "This JSON file contains the current read-only session and incident comparisons. It excludes names, paths, exact times and optional check results. Counts and relative times may still reveal activity."
     }
@@ -116,13 +137,20 @@ struct SupportPreview: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Text(description(bundle))
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                ScrollView {
-                    Text(verbatim: bundle.preview)
-                        .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
+                if validation != nil { optionalChecks }
+                Group {
+                    if let selected {
+                        ScrollView {
+                            Text(verbatim: selected.preview)
+                                .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(12)
+                        }
+                    } else {
+                        ProgressView("Reading selected details…").frame(maxWidth: .infinity)
+                    }
                 }
-                .frame(height: 268)
+                .frame(height: validation == nil ? 268 : 210)
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
             } else if validation == nil {
                 Text("KerbScope could not prepare the support bundle.")
@@ -136,10 +164,11 @@ struct SupportPreview: View {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(validation == nil ? "Save Bundle…" : "Save Report…", action: save)
-                    .disabled(bundle == nil).buttonStyle(.borderedProminent)
+                    .disabled(selected == nil).buttonStyle(.borderedProminent)
             }
         }
         .padding(20).frame(width: 620)
+        .task(id: options) { await updatePreview(options) }
         .task {
             guard let validation, bundle == nil else { return }
             do {
@@ -154,9 +183,72 @@ struct SupportPreview: View {
         }
     }
 
+    // Drop a deselected result immediately. Re-enabling the option must check
+    // the current context and permissions again before preparing a new preview.
+    private func inclusion(_ key: WritableKeyPath<Options, Bool>) -> Binding<Bool> {
+        Binding(get: { options[keyPath: key] }, set: { enabled in
+            additional = nil
+            options[keyPath: key] = enabled
+            if !options.software { software = nil }
+            if !options.settings { settings = nil }
+        })
+    }
+
+    private var optionalChecks: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if softwareCheck != nil {
+                Toggle("Check and include recognized software", isOn: inclusion(\.software))
+                if options.software, let software {
+                    Text(software.products.isEmpty ? "No matching products detected."
+                         : software.products.map(\.name).joined(separator: " · "))
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            if settingsCheck != nil {
+                Toggle("Check and include shared Kerberos settings", isOn: inclusion(\.settings))
+                if options.settings, let settings {
+                    Text(settings.summary).font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            Text("Each option runs a local check. Only catalog product names, activity, settings and counts can be added.")
+                .font(.callout).foregroundStyle(.secondary)
+        }
+        .toggleStyle(.checkbox)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func updatePreview(_ request: Options) async {
+        guard let bundle, request != Options() else { return }
+        error = nil
+        do {
+            if request.software, software == nil, let softwareCheck {
+                let result = try await softwareCheck()
+                try Task.checkCancellation()
+                software = result
+            }
+            if request.settings, settings == nil, let settingsCheck {
+                let result = try await settingsCheck()
+                try Task.checkCancellation()
+                settings = result
+            }
+            guard !Task.isCancelled, options == request else { return }
+            additional = try bundle.including(software: request.software ? software : nil,
+                                              sharedSettings: request.settings ? settings : nil)
+        } catch {
+            guard !Task.isCancelled, options == request else { return }
+            options = Options()
+            software = nil
+            settings = nil
+            additional = nil
+            self.error = error is DiagnosticModel.ValidationError
+                ? "The network, session or settings changed. Close this preview and export again."
+                : "The extra checks could not be included. Review the export rules and reopen the report."
+        }
+    }
+
     private func save() {
         let disabled = "Management settings prevent saving this preview. Close it and check the current export rules."
-        guard let bundle else { return }
+        guard let bundle = selected else { return }
         guard ManagedPolicy.current.permitsDiagnosticExport(redacted: bundle.redacted) else { error = disabled; return }
         let dialog = NSSavePanel()
         dialog.nameFieldStringValue = validation == nil ? "KerbScope-support.json" : "KerbScope-validation.json"

@@ -115,6 +115,23 @@ exact dates and raw command output. Review the frozen plaintext JSON before
 saving. Closing the inspector cannot change a prepared preview or saved file.
 Disabling exports or requiring summary-only exports blocks this report.
 
+The validation report includes categorical Platform SSO login mappings
+and user import flags. **Check Settings** in the Platform SSO inspector
+asks `/usr/bin/app-sso` for configured realms and their shared Kerberos
+settings. Up to four validated realm names are passed locally as command
+arguments. They may be visible to local process monitors. Each validation
+preview offers a separate, default-off check for these settings. Only
+generic labels, flags, counts and availability are retained or included.
+Realm names, server addresses and raw settings are excluded.
+
+**Check Software** queries registered installations for a fixed set of SSO
+and network clients. The validation preview has a separate, default-off
+option to run this check and disclose recognized product names, categories,
+installation hints and activity. The option resets for each report. Custom
+names, raw process strings, bundle identifiers and paths are excluded.
+Software presence can reveal organizational details. Review before sharing.
+Detection never authorizes app launches or verifies an active session.
+
 While the inspector is open it listens for three password change or sync
 signals from the Kerberos SSO extension. [Distributed notifications are untrusted](https://developer.apple.com/documentation/foundation/distributednotificationcenter).
 KerbScope ignores their payloads. A signal can suggest a comparison time.

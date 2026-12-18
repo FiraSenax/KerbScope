@@ -3,6 +3,7 @@ import Foundation
 
 enum KerberosCommand {
     case list, select(String), platformState, flags(String), renew(String)
+    case configuredRealms, sharedSettings(String)
 
     func run() throws -> String {
         let process = Process()
@@ -27,13 +28,22 @@ enum KerberosCommand {
             process.executableURL = URL(fileURLWithPath: "/usr/bin/app-sso")
             process.arguments = ["platform", "-s"]
             return try run(process, byteLimit: 256 * 1024)
+        case .configuredRealms:
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/app-sso")
+            process.arguments = ["kerberos", "-l", "-j"]
+            return try run(process, timeout: 1.5, byteLimit: 16 * 1024, cancellable: true)
+        case .sharedSettings(let realm):
+            guard EnvironmentChecks.validRealm(realm) else { throw failure }
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/app-sso")
+            process.arguments = ["kerberos", "-t", realm, "-j"]
+            return try run(process, timeout: 1.5, byteLimit: 64 * 1024, cancellable: true)
         }
         return try run(process)
     }
 
     private var failure: KerberosError {
         switch self {
-        case .list, .platformState, .flags: return .readFailed
+        case .list, .platformState, .flags, .configuredRealms, .sharedSettings: return .readFailed
         case .renew: return .renewalFailed
         case .select: return .switchFailed
         }
@@ -41,7 +51,9 @@ enum KerberosCommand {
 
     /// Poll both pipes under one deadline, including the wait after EOF. Never
     /// retain stderr or let a full pipe block the other stream.
-    func run(_ process: Process, timeout: TimeInterval = 5, byteLimit: Int = 1_048_576) throws -> String {
+    func run(_ process: Process, timeout: TimeInterval = 5, byteLimit: Int = 1_048_576,
+             cancellable: Bool = false) throws -> String {
+        if cancellable { try Task.checkCancellation() }
         let output = Pipe(), errors = Pipe()
         process.standardOutput = output
         process.standardError = errors
@@ -63,10 +75,12 @@ enum KerberosCommand {
         var stdout = Data()
         var bytes = 0
         while streams.contains(where: { $0.fd >= 0 }) {
+            if cancellable { try Task.checkCancellation() }
             let now = DispatchTime.now()
             guard now < deadline else { throw KerberosError.timedOut }
             let remaining = (deadline.uptimeNanoseconds - now.uptimeNanoseconds) / 1_000_000
-            let ready = poll(&streams, 2, Int32(max(remaining, 1)))
+            let interval = cancellable ? min(remaining, 100) : remaining
+            let ready = poll(&streams, 2, Int32(max(interval, 1)))
             if ready < 0 {
                 if errno == EINTR { continue }
                 throw failure
@@ -86,7 +100,10 @@ enum KerberosCommand {
                 if i == 0 { stdout.append(contentsOf: buffer.prefix(count)) }
             }
         }
-        guard finished.wait(timeout: deadline) == .success else { throw KerberosError.timedOut }
+        while finished.wait(timeout: cancellable ? min(deadline, .now() + .milliseconds(100)) : deadline) != .success {
+            if cancellable { try Task.checkCancellation() }
+            guard DispatchTime.now() < deadline else { throw KerberosError.timedOut }
+        }
         guard process.terminationReason == .exit, let text = String(data: stdout, encoding: .utf8) else {
             throw failure
         }

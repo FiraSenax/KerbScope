@@ -35,10 +35,11 @@ you’re done.
 
 ## More ways to use KerbScope
 
-- [Check Platform SSO](docs/usage.md#check-platform-sso) for registration status and session expiry.
+- [Check Platform SSO](docs/usage.md#check-platform-sso) for registration, session expiry and Kerberos configuration.
+- [Identify relevant software](docs/usage.md#check-software) for an SSO or VPN investigation.
 - [Choose a default ticket](docs/usage.md#choose-a-default) or [switch temporarily](docs/usage.md#temporary-switches).
 - [Get notified](docs/usage.md#notifications) before a ticket expires.
-- [Export a diagnostic report](docs/usage.md#reading-and-sharing-observations) without account, realm or app names.
+- [Export a diagnostic report](docs/usage.md#reading-and-sharing-observations) with product names excluded by default.
 - [Deploy with Intune or Jamf](docs/management.md) and check which settings macOS enforces.
 
 [Security](SECURITY.md) · [Build from source](docs/building.md) · [MIT license](LICENSE)
