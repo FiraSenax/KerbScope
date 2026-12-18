@@ -22,6 +22,9 @@ struct PlatformTicketsView: View {
                 }
                 Divider()
                 Text("Default at this check · \(mapping.defaultSource.rawValue)").fontWeight(.medium)
+                if let reason = mapping.defaultReason {
+                    Text(reason.rawValue).font(.callout).foregroundStyle(.secondary)
+                }
                 if let count = mapping.unmappedCount, count > 0 {
                     Text("Unmapped caches · \(count)")
                 }
@@ -43,13 +46,19 @@ struct PlatformTicketsView: View {
         }
     }
 
-    private func row(_ title: String, _ status: PlatformTicketMapping.Status) -> some View {
+    @ViewBuilder private func row(_ title: String, _ status: PlatformTicketMapping.Status) -> some View {
         GridRow {
             Text(title).fontWeight(.medium)
             Text(status.result.rawValue)
             Label(status.cache.rawValue, systemImage: symbol(status.cache))
         }
         .accessibilityElement(children: .combine)
+        if let reason = status.reason, reason != mapping.defaultReason {
+            Text(reason.rawValue)
+                .font(.callout).foregroundStyle(.secondary)
+                .gridCellUnsizedAxes(.horizontal)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private func symbol(_ cache: PlatformTicketMapping.CacheState) -> String {

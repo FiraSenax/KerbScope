@@ -5,16 +5,19 @@ import Foundation
 struct ValidationReading: Encodable, Sendable {
     struct Source: Encodable, Sendable {
         let ssoImport, localCache: String
+        let reason: String?
 
         init(_ value: PlatformTicketMapping.Status) {
             ssoImport = value.result.rawValue
             localCache = value.cache.rawValue
+            reason = value.reason?.rawValue
         }
     }
 
     struct Tickets: Encodable, Sendable {
         let cloud, onPrem: Source
         let defaultSource: String
+        let defaultReason: String?
         let unmappedCount: Int?
         let unclassifiedImports: Int
 
@@ -22,6 +25,7 @@ struct ValidationReading: Encodable, Sendable {
             cloud = Source(mapping.cloud)
             onPrem = Source(mapping.onPrem)
             defaultSource = mapping.defaultSource.rawValue
+            defaultReason = mapping.defaultReason?.rawValue
             unmappedCount = mapping.unmappedCount
             unclassifiedImports = mapping.unclassifiedImports
         }

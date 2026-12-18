@@ -51,8 +51,8 @@ public struct PasswordReview: Sendable {
         self.date = Date(timeIntervalSince1970: intervalStart)
         self.signal = signal
         end = self.date.addingTimeInterval(precision)
-        scope = previous.providerComparison
-        baseline = previous.accountReported && checkedAt < self.date ? ValidationReading(previous) : nil
+        scope = previous.resetScope
+        baseline = scope != nil && previous.accountReported && checkedAt < self.date ? ValidationReading(previous) : nil
     }
 
     public func compare(_ status: PlatformSSOStatus, startedAt start: Date) -> Comparison {
@@ -62,7 +62,7 @@ public struct PasswordReview: Sendable {
         guard start >= date else {
             return unavailable("Refresh Status to get a reading after the marker.", .stale)
         }
-        guard let scope, scope == status.providerComparison else {
+        guard let scope, scope == status.resetScope else {
             return unavailable("Account or extension changed, or status is unavailable. Check registration before comparing.",
                                .differentScope)
         }

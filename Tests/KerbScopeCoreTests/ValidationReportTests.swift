@@ -73,7 +73,10 @@ import Testing
         #expect(mapping["defaultSource"] as? String == "On-premises AD")
         #expect(mapping["unmappedCount"] as? Int == 0)
         #expect(mapping["unclassifiedImports"] as? Int == 1)
-        #expect(mapping["cloud"] as? [String: String] == ["ssoImport": "Imported", "localCache": "No match"])
+        #expect(mapping["cloud"] as? [String: String] == [
+            "ssoImport": "Imported", "localCache": "No match", "reason": PlatformTicketMapping.Reason.invalidCacheID.rawValue
+        ])
+        #expect(mapping["defaultReason"] == nil)
         #expect(mapping["onPrem"] as? [String: String] == ["ssoImport": "Imported", "localCache": "Expired"])
         let reset = try #require(detail["passwordReset"] as? Object)
         #expect(reset["marker"] as? String == "User marked")
@@ -149,6 +152,9 @@ import Testing
             let current = try #require(detail["current"] as? Object)
             let tickets = try #require(current["tickets"] as? Object)
             #expect(tickets["defaultSource"] as? String == source)
+            let reason: PlatformTicketMapping.Reason = caches == nil ? .cacheListUnavailable :
+                (caches?.isEmpty == true ? .emptyList : .unmatchedDefault)
+            #expect(tickets["defaultReason"] as? String == reason.rawValue)
             #expect(tickets["unmappedCount"] as? Int == count)
         }
     }

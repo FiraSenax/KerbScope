@@ -24,6 +24,10 @@ public struct PlatformSSOStatus: Sendable {
     public private(set) var registrationConfirmed = false
     var registration: Bool?
     var providerComparison: Int?
+    // Adjacent history can describe legacy reports. Comparing across a reset also
+    // requires an extension identifier on both sides of the marker.
+    var extensionReported = false
+    var resetScope: Int? { extensionReported ? providerComparison : nil }
     var accountReported = false
     var received: Date?
     var lastLogin: Date?
@@ -127,7 +131,8 @@ public struct PlatformSSOStatus: Sendable {
                     keys: report.keyDetails(now: now), providerName: provider.name, ticketMapping: mapping,
                     requiresUserSignIn: needsSignIn,
                     registrationConfirmed: registrationConfirmed, registration: registered,
-                    providerComparison: provider.comparison, accountReported: user?.uniqueIdentifier?.value != nil,
+                    providerComparison: provider.comparison, extensionReported: provider.hasIdentifier,
+                    accountReported: user?.uniqueIdentifier?.value != nil,
                     received: registrationConfirmed && lifetime != .unknown ? dates?.received : nil,
                     lastLogin: registrationConfirmed ? lastLogin : nil, lifetime: lifetime)
     }
@@ -268,11 +273,14 @@ private struct ExtensionEvidence {
     let name: String?
     let conflicting: Bool
     let isEntra: Bool
+    let hasIdentifier: Bool
     let description: String
     let comparison: Int?
 
     init(_ configurations: [Configuration], account: Int?) {
         let extensions = Set(configurations.compactMap(\.extensionIdentifier))
+        hasIdentifier = extensions.count == 1
+            && extensions.first?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
         let teams = Set(configurations.compactMap(\.teamIdentifier))
         let provider = extensions.first.flatMap { Self.providers[$0] }
         conflicting = extensions.count > 1 || teams.count > 1

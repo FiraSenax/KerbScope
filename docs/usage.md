@@ -104,6 +104,10 @@ tickets panel compares two local readings taken at the time shown.
   cache. Missing, ambiguous or conflicting evidence leaves it unmapped.
   The overview's **Other realms** includes all non-Entra realms. A preferred
   realm alone cannot establish that an AD ticket was imported.
+- Read the explanation below each unresolved source. For example, an import
+  can succeed and the matching cache can later disappear. A missing cache
+  list means availability is unknown. A duplicate claim prevents attribution
+  even if a matching cache is present.
 
 Refresh after switching tickets. A match cannot establish which account
 a running browser, SAP GUI or another client is using.
@@ -237,7 +241,8 @@ configured menu app.
    again even if you ran **Health → Check SSO**. Review the SSO health,
    registration and session lifetime categories. When available, check the
    cloud and AD imports, cache states, default source and counts of unmapped
-   caches and unclassified imports. If the network or session changes during
+   caches and unclassified imports. Unresolved matches include fixed reasons
+   without identifiers. If the network or session changes during
    the check, close the preview and export again.
 3. With a reset marker, check whether the last login and token receipt came
    before or after it. The report distinguishes a user-entered time from an
@@ -246,6 +251,9 @@ configured menu app.
 4. Review the frozen JSON preview before saving. The file is unencrypted.
    KerbScope saves it locally and never uploads it. Share it only through
    an approved channel.
+
+The [Platform SSO validation checklist](platform-sso-validation.md) separates
+synthetic coverage from field tests across providers and macOS versions.
 
 ## Command line
 
