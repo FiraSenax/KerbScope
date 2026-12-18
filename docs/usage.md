@@ -66,6 +66,30 @@ receipt alone cannot confirm which account an application is using.
   Raw output, keys and exact dates stay out of exports and notifications.
   Use a [validation report](#export-a-validation-report) to share status categories.
 
+### Check Kerberos configuration
+
+Open **Platform SSO Status…** or choose **Health → Check SSO**. The
+**Kerberos configuration** table separates three questions.
+
+1. **Login mapping** shows which ticket sources the provider lists in its
+   [login configuration](https://developer.apple.com/documentation/authenticationservices/asauthorizationproviderextensionloginconfiguration/kerberosticketmappings).
+   KerbScope interprets the cloud and AD paths only for a recognized Entra
+   extension. **Not reported** means the list was missing. **Not listed**
+   means the list was readable and lacked that source.
+2. **Exchange required**, **Import successful** and **Connection failed**
+   reflect separate flags in the reported user status. A required exchange
+   can be normal. An import and a connection failure can appear together.
+3. Check **Kerberos tickets** for current availability and the default.
+   An expired ticket can still have a successful import and a listed mapping.
+
+For Apple's separate Kerberos SSO extension, choose **Check Settings** in
+the inspector. KerbScope requests the list of configured realms and reads
+shared settings for up to four of them. When macOS provides them, the rows
+show [use of the Platform SSO TGT, Kerberos-only mode](https://learn.microsoft.com/en-us/entra/identity/devices/device-join-macos-platform-single-sign-on-kerberos-configuration),
+local password sync and the number of preferred KDCs. Missing flags stay
+unknown. Refreshing or closing the window clears these results. The validation
+report offers a separate check. Neither view can establish the complete MDM policy.
+
 ### Check what changed after a password reset
 
 Open **Platform SSO Status…** before the reset when possible. Leave the
@@ -171,8 +195,11 @@ resuming switching or five minutes of elapsed time invalidates current
 results. The separate Platform SSO window offers more detail.
 
 - **Check SSO** reads the local macOS report and cache list. Diagnostics
-  keeps the health status and [ticket categories](#distinguish-entra-cloud-and-on-premises-ad-tickets)
+  keeps the health status, [Kerberos configuration](#check-kerberos-configuration)
+  and [ticket categories](#distinguish-entra-cloud-and-on-premises-ad-tickets)
   until the check expires. The timeline records only the health result.
+- **[Check Software](#check-software)** looks for selected products. The
+  timeline records neither this check nor its results.
 - **Check DNS** queries `_kerberos._udp` and `_kerberos._tcp` SRV records
   for the preferred DNS realm. Only use this on a network where sharing
   the realm with the configured DNS resolver is allowed. A `.local` realm
@@ -191,6 +218,24 @@ results. The separate Platform SSO window offers more detail.
   certificate validity dates. No HTTP request, login or client certificate
   is sent by KerbScope. System certificate checks may contact other services.
   The result stays in the sheet and cannot confirm the application's SSO flow.
+
+### Check software
+
+Choose **Health → Check Software** for a local snapshot of recognized
+products. **Running** is a point-in-time application hint. **Detected**
+means macOS reports a matching app bundle in a local Applications directory.
+The check can miss unregistered apps, nonstandard locations and background
+services. A match cannot establish sign-in, a VPN connection or publisher trust.
+
+| Category | Products | Check |
+|---|---|---|
+| SSO and management | SAP Secure Login Client, Microsoft Company Portal, Okta Verify, Workspace ONE Intelligent Hub, Jamf Self Service+ | Installation and activity |
+| VPN and network access | Cisco Secure Client / AnyConnect, GlobalProtect, FortiClient, Zscaler Client Connector, OpenVPN Connect, Tailscale, WireGuard, Tunnelblick | Installation and activity |
+| Browsers and applications | Safari, Chrome, Edge, Firefox, Windows App, SAP GUI | Activity only |
+
+This list can differ from **Running clients**. That count also considers
+custom applications and excludes installed-only matches. Software checks
+never launch an application or change its launch approval.
 
 ### Reading and sharing observations
 
@@ -212,7 +257,7 @@ results. The separate Platform SSO window offers more detail.
   the number of recognized running clients to a text file you choose.
   Account names, realm names, application names, cache IDs, paths, network
   addresses and raw command errors are excluded. Review it before sharing.
-  The report records when an optional check ran and omits its results.
+  The report records when SSO, DNS and clock checks ran and omits their results.
   The last 80 events stay in memory. **Clear…** discards this history.
 - **Export → Review Support Bundle…** freezes the current read-only session,
   including incident comparisons, a summary and a suggested next step.
@@ -240,15 +285,24 @@ configured menu app.
    in Diagnostics. KerbScope reads Platform SSO and the local ticket caches
    again even if you ran **Health → Check SSO**. Review the SSO health,
    registration and session lifetime categories. When available, check the
-   cloud and AD imports, cache states, default source and counts of unmapped
-   caches and unclassified imports. Unresolved matches include fixed reasons
+   cloud and AD login mappings, user import flags, cache states, default source
+   and counts of unmapped caches and unclassified imports. Unresolved matches include fixed reasons
    without identifiers. If the network or session changes during
    the check, close the preview and export again.
 3. With a reset marker, check whether the last login and token receipt came
    before or after it. The report distinguishes a user-entered time from an
    unverified signal and includes the earlier state only when comparable.
    Timing alone cannot establish why a sign-in failed.
-4. Review the frozen JSON preview before saving. The file is unencrypted.
+4. Both optional checks start off for every report. Selecting one runs a
+   fresh local check. Deselecting it removes its results from the preview.
+   - **Check and include recognized software** adds built-in product names,
+     categories and detection results under `validation.software`.
+     Custom names, bundle identifiers and paths stay private.
+   - **Check and include shared Kerberos settings** adds generic realm labels,
+     available flags, preferred KDC counts and availability under
+     `validation.sharedKerberosSettings`. An absent flag means unknown.
+     Realm names and server addresses stay private.
+5. Review the frozen JSON preview before saving. The file is unencrypted.
    KerbScope saves it locally and never uploads it. Share it only through
    an approved channel.
 

@@ -9,6 +9,13 @@ identifiers, changes across a reset marker and removal of identifying data.
 These fixtures cannot establish how a deployed extension behaves on a given
 macOS version.
 
+[Kerberos configuration tests](../Tests/KerbScopeCoreTests/KerberosConfigurationTests.swift)
+separate login mappings from user import results, including contradictory
+flags. [Shared settings tests](../Tests/KerbScopeCoreTests/SharedKerberosSettingsTests.swift)
+cover missing flags, invalid realms and partial results.
+[Software and export tests](../Tests/KerbScopeCoreTests/SoftwareSnapshotTests.swift)
+cover product matching, both optional checks and export restrictions.
+
 ## Field checks still pending
 
 Use authorized test accounts. For each applicable row, repeat the check on
@@ -32,12 +39,21 @@ provider or OS does not expose.
    or refresh. A marker exercises timing without requiring a
    password change. A later receipt alone cannot confirm a new sign-in.
    Record a real reset separately only if one was already planned.
-3. If management permits, choose **Export → Export Validation Report…**
+3. Compare **Kerberos configuration** with the expected cloud and AD
+   mappings. Compare **Check Settings** with the deployed Kerberos SSO
+   extension profile separately. Record missing values as unavailable.
+   A listed source and a successful import can coexist with an expired cache.
+4. In **Health**, use **Check Software** to compare recognized SSO and VPN
+   clients with known installations. Check activity independently.
+5. If management permits, choose **Export → Export Validation Report…**
    in Diagnostics. The preview uses a fresh reading. Check the categories
    against the inspector and allow for changes between reads. With a
    missing extension identifier or a provider change, verify that the
    earlier reading and relative login times are withheld.
-4. Cancel the preview unless local retention is approved. The JSON is
+6. In a new preview both options should be off. Try each separately and
+   together. Verify that deselecting a check removes its results and that
+   no account, realm, server address or path appears.
+7. Cancel the preview unless local retention is approved. The JSON is
    unencrypted. Keep raw reports, screenshots, names and identifiers out
    of public issues. Close the inspector to clear the comparison. Restore
    switching with **Resume Switching…** only if it was active before testing.

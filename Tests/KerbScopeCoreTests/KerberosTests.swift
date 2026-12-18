@@ -89,4 +89,16 @@ import Testing
             try KerberosCommand.list.run(fixture("/bin/sleep", ["2"]), timeout: 0.1)
         }
     }
+
+    @Test func cancelledSettingsCheckStopsWaitingForItsProcess() async throws {
+        let process = fixture("/bin/sleep", ["5"])
+        let task = Task.detached {
+            try KerberosCommand.configuredRealms.run(process, timeout: 2, cancellable: true)
+        }
+        defer { task.cancel() }
+        for _ in 0..<100 where !process.isRunning { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(process.isRunning)
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+    }
 }

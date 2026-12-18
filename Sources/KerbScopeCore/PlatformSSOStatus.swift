@@ -19,6 +19,7 @@ public struct PlatformSSOStatus: Sendable {
     /// Based on the configured extension. Never infer the provider from installed apps or a realm.
     public private(set) var providerName: String?
     public private(set) var ticketMapping: PlatformTicketMapping?
+    public private(set) var kerberosConfiguration: KerberosConfiguration?
     public private(set) var requiresUserSignIn = false
     /// Registration evidence only. macOS decides whether to offer a token refresh.
     public private(set) var registrationConfirmed = false
@@ -94,6 +95,10 @@ public struct PlatformSSOStatus: Sendable {
         let mapping = provider.isEntra || !imports.isEmpty
             ? PlatformTicketMapping(imports: imports, tickets: tickets, at: now, trusted: provider.isEntra)
             : nil
+        let configuration = mapping != nil || login?.kerberosTicketMappings != nil
+            ? KerberosConfiguration(mappings: login?.kerberosTicketMappings, imports: user?.kerberosStatus,
+                                    trusted: provider.isEntra)
+            : nil
         let imported = imports.filter { $0.importSuccessful == true }.count
         let failures = imports.filter { $0.failedToConnect == true }.count
         if !imports.isEmpty {
@@ -129,6 +134,7 @@ public struct PlatformSSOStatus: Sendable {
         }
         return Self(health: result.0, summary: result.1, configuration: fields, session: session,
                     keys: report.keyDetails(now: now), providerName: provider.name, ticketMapping: mapping,
+                    kerberosConfiguration: configuration,
                     requiresUserSignIn: needsSignIn,
                     registrationConfirmed: registrationConfirmed, registration: registered,
                     providerComparison: provider.comparison, extensionReported: provider.hasIdentifier,
@@ -237,6 +243,7 @@ private struct Configuration: Decodable {
     let lastSigningKeyChange, lastEncryptionKeyChange: String?
     let signingPublicKey, encryptionPublicKey: String?
     let kerberosStatus: [PlatformTicketImport]?
+    let kerberosTicketMappings: KerberosMappings?
     struct ComparisonID: Decodable {
         let value: Int?
         init(from decoder: Decoder) throws {

@@ -37,6 +37,9 @@ final class DiagnosticModel: ObservableObject {
     @Published private(set) var sample: DiagnosticSnapshot?
     @Published private var platform: PlatformSSOStatus.Health?
     @Published private(set) var ticketMapping: PlatformTicketMapping?
+    @Published private(set) var kerberosConfiguration: KerberosConfiguration?
+    @Published private(set) var software: SoftwareSnapshot?
+    @Published private(set) var lastSoftware: Date?
     @Published private var dns: DNSResult?
     @Published private var clock: ClockResult?
     @Published private(set) var lastSSO: Date?
@@ -48,7 +51,9 @@ final class DiagnosticModel: ObservableObject {
     var capture: () -> Void = {}
     var activeReview: () -> PasswordReview? = { nil }
     private let readSSO: @Sendable () async -> PlatformSSOStatus
+    var readSoftware: @MainActor @Sendable () async -> SoftwareSnapshot = { await ApplicationCatalog.softwareSnapshot() }
     private var checkContext = UUID()
+    private var validationContext: UUID?
     private var probe: Task<Void, Never>?
     private var expiration: Task<Void, Never>?
     private var defaultChanges = 0
@@ -129,6 +134,9 @@ final class DiagnosticModel: ObservableObject {
         expiration = nil
         platform = nil
         ticketMapping = nil
+        kerberosConfiguration = nil
+        software = nil
+        lastSoftware = nil
         dns = nil
         clock = nil
         lastSSO = nil
@@ -151,30 +159,47 @@ final class DiagnosticModel: ObservableObject {
         run { [readSSO] in .sso(await readSSO()) }
     }
 
+    func checkSoftware() {
+        run { [readSoftware] in .software(await readSoftware()) }
+    }
+
+    private func checkExportPermission() throws {
+        try Task.checkCancellation()
+        guard sheet == .validation, policy().readOnly,
+              ManagedPolicy.current.permitsDiagnosticExport(redacted: false) else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+    }
+
+    /// Only requested by the inclusion toggles. A changed context requires a new report.
+    func optionalReading<T: Sendable>(_ read: @MainActor () async -> T) async throws -> T {
+        try checkExportPermission()
+        let context = checkContext
+        guard validationContext == context else { throw ValidationError.contextChanged }
+        let result = await read()
+        try checkExportPermission()
+        guard checkContext == context else { throw ValidationError.contextChanged }
+        return result
+    }
+
     /// Only the validation sheet requests this reading. Use the same observation for
     /// the mapping and the marker comparison, without retaining an inspector snapshot.
     func prepareValidation() async throws -> SupportBundle {
-        func checkPermission() throws {
-            try Task.checkCancellation()
-            guard sheet == .validation, policy().readOnly,
-                  ManagedPolicy.current.permitsDiagnosticExport(redacted: false) else {
-                throw CocoaError(.fileWriteNoPermission)
-            }
-        }
-        try checkPermission()
+        try checkExportPermission()
         let context = checkContext
         let startedAt = Date()
         let status = await readSSO()
-        try checkPermission()
+        try checkExportPermission()
         // A network or login change can land between the SSO and ticket cache reads.
         guard context == checkContext else { throw ValidationError.contextChanged }
+        validationContext = context
         return try SupportBundle.validation(timeline: timeline, status: status, review: activeReview(),
                                             startedAt: startedAt,
                                             build: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String)
     }
 
     private enum Check: Sendable {
-        case dns(DNSResult), clock(ClockResult), sso(PlatformSSOStatus)
+        case dns(DNSResult), clock(ClockResult), sso(PlatformSSOStatus), software(SoftwareSnapshot)
     }
 
     private func run(_ check: @escaping @Sendable () async -> Check) {
@@ -201,8 +226,14 @@ final class DiagnosticModel: ObservableObject {
             case .sso(let status):
                 platform = status.health
                 ticketMapping = status.ticketMapping
+                kerberosConfiguration = status.kerberosConfiguration
                 lastSSO = now
                 event = .sso(status.health)
+            case .software(let result):
+                software = result
+                lastSoftware = now
+                scheduleExpiration()
+                return
             }
             timeline.note(event, session: session, at: now, running: clients.count)
             scheduleExpiration()
@@ -212,7 +243,7 @@ final class DiagnosticModel: ObservableObject {
     // One cancellable timer. A later check must not extend an earlier result's lifetime.
     private func scheduleExpiration() {
         expiration?.cancel()
-        guard let first = [lastDNS, lastClock, lastSSO].compactMap({ $0 }).min() else { return }
+        guard let first = [lastDNS, lastClock, lastSSO, lastSoftware].compactMap({ $0 }).min() else { return }
         let delay = max(0, min(300, first.timeIntervalSinceNow + 300))
         expiration = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
@@ -220,7 +251,13 @@ final class DiagnosticModel: ObservableObject {
             let cutoff = max(first, Date().addingTimeInterval(-300))
             if let date = lastDNS, date <= cutoff { dns = nil; lastDNS = nil }
             if let date = lastClock, date <= cutoff { clock = nil; lastClock = nil }
-            if let date = lastSSO, date <= cutoff { platform = nil; ticketMapping = nil; lastSSO = nil }
+            if let date = lastSSO, date <= cutoff {
+                platform = nil
+                ticketMapping = nil
+                kerberosConfiguration = nil
+                lastSSO = nil
+            }
+            if let date = lastSoftware, date <= cutoff { software = nil; lastSoftware = nil }
             scheduleExpiration()
         }
     }

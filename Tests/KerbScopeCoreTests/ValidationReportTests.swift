@@ -107,6 +107,32 @@ import Testing
         #expect(!report.contains("private-build") && !report.contains("passwordReset"))
     }
 
+    @Test func loginConfigurationAndUserImportEvidenceRemainSeparate() throws {
+        let configured = input.replacingOccurrences(of: "Login Configuration: {}", with: """
+        Login Configuration: {"kerberosTicketMappings":[{"ticketKeyPath":"tgt_cloud","sessionKeyKeyName":"private-key-name"}]}
+        """).replacingOccurrences(of: #""ticketKeyPath":"tgt_ad""#, with:
+            #""ticketKeyPath":"tgt_ad","exchangeRequired":true,"failedToConnect":false"#)
+        let status = PlatformSSOStatus.parse(configured, now: now, tickets: [ticket])
+        let report = try SupportBundle.validation(timeline: DiagnosticTimeline(), status: status,
+                                                   review: nil, startedAt: now, policy: normal)
+        let detail = try #require(try document(report)["validation"] as? Object)
+        let settings = try #require(detail["kerberosConfiguration"] as? Object)
+        let onPrem = try #require(settings["onPrem"] as? Object)
+        #expect(settings["summary"] as? String == "Cloud only")
+        #expect(onPrem["mapping"] as? String == "Not listed")
+        #expect(onPrem["exchangeRequired"] as? String == "Yes")
+        #expect(onPrem["connectionFailed"] as? String == "No")
+        #expect(onPrem["importSuccessful"] as? String == "Yes")
+        #expect(status.ticketMapping?.onPrem.cache == .expired)
+        #expect(!report.preview.contains("private-") && !report.preview.contains("sessionKeyKeyName"))
+        let malformed = input.replacingOccurrences(of: "Login Configuration: {}", with:
+            #"Login Configuration: {"kerberosTicketMappings":"private-field"}"#)
+        let partial = PlatformSSOStatus.parse(malformed, now: now, tickets: [ticket])
+        #expect(partial.kerberosConfiguration?.summary == "Invalid list")
+        #expect(partial.ticketMapping?.defaultSource == .onPrem)
+        #expect(partial.registrationConfirmed)
+    }
+
     @Test func missingOrIncompatibleBaselineNeverDisclosesEarlierState() throws {
         let status = PlatformSSOStatus.parse(input, now: now, tickets: [ticket])
         let late = try #require(PasswordReview(at: marker, minutePrecision: true, signal: .sync,

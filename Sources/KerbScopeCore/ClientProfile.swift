@@ -96,13 +96,14 @@ public struct ClientActivity {
     private var running = Set<String>()
     public private(set) var loginClient = false
     public static let loginClientName = "SAP Secure Login Client"
+    static let loginClientID = "com.sap.secureloginclient"
 
     public init() {}
 
     public mutating func observe(bundleID: String?, names: [String]) {
         if let bundleID { running.insert(bundleID.lowercased()) }
         let hints = names.filter { $0.first == "S" || $0.first == "s" }
-        if bundleID?.lowercased() == "com.sap.secureloginclient" || hints.contains(where: {
+        if bundleID?.lowercased() == Self.loginClientID || hints.contains(where: {
             $0.range(of: #"^(?:sap\s*)?secure\s*login\s*client(?:\s+\d.*)?$"#,
                      options: [.regularExpression, .caseInsensitive]) != nil
         }) { loginClient = true }
@@ -113,7 +114,11 @@ public struct ClientActivity {
     }
 
     public func includes(_ identity: ClientIdentity) -> Bool {
-        running.contains(identity.bundleID.lowercased())
+        includes(bundleID: identity.bundleID)
+    }
+
+    func includes(bundleID: String) -> Bool {
+        running.contains(bundleID.lowercased())
     }
 
     public func warnings(for pin: ClientPin) -> [String] {

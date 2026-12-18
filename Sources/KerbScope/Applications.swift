@@ -120,7 +120,7 @@ final class ApplicationCatalog: NSObject {
             pin = approved
         } else { throw ClientError.unavailable }
 
-        let warnings = activity().warnings(for: pin)
+        let warnings = Self.activity().warnings(for: pin)
         if !warnings.isEmpty {
             let message = warnings.joined(separator: ", ") + " may still be using an earlier session. "
                 + "Continuing can change your default ticket for other apps. KerbScope cannot verify sign-in."
@@ -143,7 +143,7 @@ final class ApplicationCatalog: NSObject {
 
     /// Return only local display names for clients the catalog knows.
     func runningClients() -> [String] {
-        let active = activity()
+        let active = Self.activity()
         var names = targets.compactMap { target -> String? in
             guard let id = target.profile?.identity ?? target.saved?.identity, active.includes(id) else { return nil }
             return target.name
@@ -154,25 +154,61 @@ final class ApplicationCatalog: NSObject {
 
     func recognizes(_ app: NSRunningApplication) -> Bool {
         var active = ClientActivity()
-        observe(app, in: &active)
+        Self.observe(app, in: &active)
         return active.loginClient || targets.contains { target in
             guard let id = target.profile?.identity ?? target.saved?.identity else { return false }
             return active.includes(id)
         }
     }
 
-    private func observe(_ app: NSRunningApplication, in activity: inout ClientActivity) {
+    private static func observe(_ app: NSRunningApplication, in activity: inout ClientActivity) {
         let names = [app.localizedName, app.bundleURL?.deletingPathExtension().lastPathComponent,
                      app.executableURL?.lastPathComponent].compactMap { $0 }
         activity.observe(bundleID: app.bundleIdentifier, names: names)
     }
 
-    private func activity() -> ClientActivity {
+    private static func activity() -> ClientActivity {
         var result = ClientActivity()
         for app in NSWorkspace.shared.runningApplications where !app.isTerminated {
             observe(app, in: &result)
         }
         return result
+    }
+
+    /// Ask Launch Services only about the catalog's SSO and VPN products. Verify local
+    /// metadata to discard stale registrations. This never approves or opens an app.
+    static func softwareSnapshot() async -> SoftwareSnapshot {
+        let empty = SoftwareSnapshot(activity: ClientActivity(), installedBundleIDs: [])
+        var candidates: [(String, [URL])] = []
+        for id in SoftwareSnapshot.installationIDs {
+            guard !Task.isCancelled else { return empty }
+            candidates.append((id, NSWorkspace.shared.urlsForApplications(withBundleIdentifier: id)))
+        }
+        let worker = Task.detached(priority: .userInitiated) { [candidates] in
+            var matches = Set<String>()
+            for (id, urls) in candidates {
+                if Task.isCancelled { break }
+                if urls.contains(where: { url in
+                    guard !Task.isCancelled, ClientPin.allowsLocation(url) else { return false }
+                    let local = url.resolvingSymlinksInPath()
+                    guard ClientPin.allowsLocation(local),
+                          let values = try? local.resourceValues(forKeys: [.volumeIsLocalKey, .isDirectoryKey]),
+                          values.volumeIsLocal == true, values.isDirectory == true,
+                          let info = CFBundleCopyInfoDictionaryForURL(local as CFURL) as? [String: Any],
+                          info["CFBundlePackageType"] as? String == "APPL",
+                          let actual = info["CFBundleIdentifier"] as? String else { return false }
+                    return actual.caseInsensitiveCompare(id) == .orderedSame
+                }) { matches.insert(id) }
+            }
+            return matches
+        }
+        let installed = await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+        guard !Task.isCancelled else { return empty }
+        return SoftwareSnapshot(activity: activity(), installedBundleIDs: installed)
     }
 
     private func choose(_ profile: ClientProfile?) {

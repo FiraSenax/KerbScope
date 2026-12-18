@@ -107,7 +107,9 @@ struct DiagnosticsView: View {
             case .support:
                 SupportPreview(timeline: model.timeline)
             case .validation:
-                SupportPreview(validation: model.prepareValidation)
+                SupportPreview(validation: model.prepareValidation,
+                               softwareCheck: { try await model.optionalReading(model.readSoftware) },
+                               settingsCheck: { try await model.optionalReading { await SharedKerberosSettings.read() } })
             }
         }
     }
@@ -220,6 +222,12 @@ struct DiagnosticsView: View {
             if let mapping = model.ticketMapping, let date = model.lastSSO {
                 PlatformTicketsView(mapping: mapping, date: date)
             }
+            if let configuration = model.kerberosConfiguration {
+                KerberosConfigurationView(configuration: configuration)
+            }
+            if let software = model.software, let date = model.lastSoftware {
+                SoftwareView(snapshot: software, date: date)
+            }
             HStack {
                 Text("Optional checks expire after five minutes, a network change or wake.")
                     .font(.callout).foregroundStyle(.secondary)
@@ -273,7 +281,10 @@ struct DiagnosticsView: View {
             case .clock:
                 check("Check clock", date: model.lastClock, action: model.checkClock)
                     .disabled(!model.managed.allowsNetwork)
-            case .kerberos, .clients:
+            case .clients:
+                check("Check Software", date: model.lastSoftware, action: model.checkSoftware)
+                    .help("Check known running apps and look for installed SSO and VPN clients on this Mac.")
+            case .kerberos:
                 EmptyView()
             }
         }
@@ -285,7 +296,7 @@ struct DiagnosticsView: View {
             Button(title, action: action).disabled(model.checking)
             if let date { Text(time(date)).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
         }
-        .frame(width: 105, alignment: .trailing)
+        .frame(width: 129, alignment: .trailing)
     }
 
     private var timeline: some View {
@@ -455,7 +466,7 @@ struct DiagnosticsView: View {
     private var exportDescription: String {
         guard model.managed.allowsExport else { return "Exports disabled by management." }
         if model.managed.requiresRedactedExport { return "Management limits reports to a summary." }
-        return "Reports exclude account, realm and app names."
+        return "Product names are optional in validation reports."
     }
 
     private func export() {
