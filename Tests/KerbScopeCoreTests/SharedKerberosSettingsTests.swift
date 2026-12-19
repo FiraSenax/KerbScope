@@ -68,6 +68,55 @@ import Testing
         #expect(report.summary.contains("skipped"))
     }
 
+    @Test func prioritizesCloudBeyondReadLimitAndKeepsConfiguredSpelling() {
+        for cloud in ["kerberos.microsoftonline.com", "Kerberos.MicrosoftOnline.Com"] {
+            var asked: [String] = []
+            let report = SharedKerberosSettings.collect { command in
+                switch command {
+                case .configuredRealms: return #"["a.test","b.test","c.test","d.test","\#(cloud)"]"#
+                case .sharedSettings(let name):
+                    asked.append(name)
+                    return name == cloud ? #"{"realm":"\#(cloud)","usePlatformSSOTGT":true}"# : "{}"
+                default: throw KerberosError.readFailed
+                }
+            }
+            #expect(asked == [cloud, "a.test", "b.test", "c.test"])
+            #expect(report.realms.map(\.label) == ["Entra cloud", "Other realm 1", "Other realm 2", "Other realm 3"])
+            #expect(report.realms.first?.fields.first?.value == "Yes")
+        }
+    }
+
+    @Test func cloudLookalikesAreNeitherPrioritizedNorLabeledAsEntra() {
+        let names = ["a.test", "kerberos.microsoftonline.com.example", "other.kerberos.microsoftonline.com"]
+        var asked: [String] = []
+        let report = SharedKerberosSettings.collect { command in
+            switch command {
+            case .configuredRealms: return String(decoding: try JSONEncoder().encode(names), as: UTF8.self)
+            case .sharedSettings(let name):
+                asked.append(name)
+                return "{}"
+            default: throw KerberosError.readFailed
+            }
+        }
+        #expect(asked == names)
+        #expect(report.realms.map(\.label) == ["Other realm 1", "Other realm 2", "Other realm 3"])
+    }
+
+    @Test func cloudLabelDoesNotRelaxResponseIdentityChecks() {
+        for key in ["Realm", "realm"] {
+            let report = SharedKerberosSettings.collect { command in
+                switch command {
+                case .configuredRealms: return #"["kerberos.microsoftonline.com"]"#
+                case .sharedSettings("kerberos.microsoftonline.com"):
+                    return #"{"\#(key)":"KERBEROS.MICROSOFTONLINE.COM","usePlatformSSOTGT":true}"#
+                default: throw KerberosError.readFailed
+                }
+            }
+            #expect(report.realms.first?.label == "Entra cloud")
+            #expect(report.realms.first?.fields.first?.value == "Unavailable")
+        }
+    }
+
     @Test func unavailableListsNeverTriggerTargetedReads() {
         for input in ["", "[]", "not JSON", #"{"realm":"hidden.example"}"#, #"[null]"#, #"["-s.example"]"#] {
             let result = SharedKerberosSettings.collect { command in

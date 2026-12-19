@@ -84,7 +84,9 @@ Open **Platform SSO Status…** or choose **Health → Check SSO**. The
 
 For Apple's separate Kerberos SSO extension, choose **Check Settings** in
 the inspector. KerbScope requests the list of configured realms and reads
-shared settings for up to four of them. When macOS provides them, the rows
+shared settings for up to four of them. KerbScope checks the Entra cloud
+realm first, regardless of capitalization. Each request uses the exact
+spelling reported by macOS. When macOS provides them, the rows
 show [use of the Platform SSO TGT, Kerberos-only mode](https://learn.microsoft.com/en-us/entra/identity/devices/device-join-macos-platform-single-sign-on-kerberos-configuration),
 local password sync and the number of preferred KDCs. Missing flags stay
 unknown. Refreshing or closing the window clears these results. The validation
@@ -464,7 +466,9 @@ or opt into **Download and install on quit** under **Settings… → Updates**.
 You can turn off scheduled checks or use **Check for Updates…** in the menu.
 Read-only diagnostics pause new checks and postpone relaunches.
 On managed Macs, **Settings… → Management** shows whether the channel
-is fixed or your organization distributes updates through Intune.
+is fixed or your organization distributes updates through Intune. If a
+menu check is unavailable, compare it with **Settings… → Updates** and
+[check for a diagnostic pause or policy restriction](management.md#troubleshoot-update-checks).
 
 ### Try a release candidate
 

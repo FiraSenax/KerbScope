@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var pending: [ObservationSource] = []
     private var network: NetworkChanges?
     private var managementObservation: AnyCancellable?
+    private var updateItemObservation: AnyCancellable?
     private var credentials: [Credential]?
     private var lastError: String?
     private var lastAutoSwitch: Date?
@@ -464,14 +465,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             [weak self] target, renew in self?.openClient(target, renew: renew)
         })
         menu.addItem(action("Open Ticket Viewer", #selector(openTicketViewer)))
-        let update = action(updates.checkTitle, #selector(checkForUpdates))
-        update.isEnabled = updates.canCheck
-        update.toolTip = updates.unavailable ?? (readOnly ? "Updates pause during read-only diagnostics." : nil)
+        let update = action("", #selector(checkForUpdates))
+        updateItemObservation = updates.bindCheckItem(update)
         menu.addItem(update)
         let aboutItem = action("About KerbScope", #selector(about))
         aboutItem.toolTip = "Version, developer and GitHub repository"
         menu.addItem(aboutItem)
         menu.addItem(action("Quit", #selector(quit), key: "q"))
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        updateItemObservation = nil
     }
 
     private func temporaryMenu(_ credentials: [Credential], now: Date) -> NSMenuItem {
