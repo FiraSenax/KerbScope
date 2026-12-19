@@ -30,8 +30,9 @@ compare the ticket state before and after the reconnect.
 4. Open **Incidents** to compare the default ticket before and after the
    reconnect. Check **Timeline** for nearby network and application events.
 
-Closing the window keeps switching paused. Choose **Resume Switching…** when
-you’re done.
+Closing the window keeps switching and update checks paused. When you’re
+done, choose **Resume Switching…** or **End Diagnostics…** if your
+organization requires read-only mode.
 
 ## More ways to use KerbScope
 

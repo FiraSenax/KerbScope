@@ -7,12 +7,41 @@ import Testing
         ManagedPolicy { values[$0] }
     }
 
-    @Test func managedTemplatesAgreeOnAllFifteenSettings() throws {
-        let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("docs/management")
-        let fragment = try String(contentsOf: directory.appendingPathComponent("Intune-Managed.xml"), encoding: .utf8)
+    private let docs = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("docs")
+
+    @Test func managementGuideListsEverySupportedKeyOnce() throws {
+        let guide = try String(contentsOf: docs.appendingPathComponent("management.md"), encoding: .utf8)
+        let rows = guide.split(separator: "\n").filter { $0.hasPrefix("| `Managed") }
+        let names = rows.compactMap { $0.split(separator: "`").dropFirst().first.map(String.init) }
+        #expect(names.sorted() == ManagedPolicy.Key.allCases.map(\.rawValue).sorted())
+    }
+
+    private func templates(_ suffix: String) throws -> [Data] {
+        let directory = docs.appendingPathComponent("management")
+        let fragment = try String(contentsOf: directory.appendingPathComponent("Intune-\(suffix).xml"), encoding: .utf8)
         let intune = Data(("<plist version=\"1.0\"><dict>" + fragment + "</dict></plist>").utf8)
-        let jamf = try Data(contentsOf: directory.appendingPathComponent("Jamf-Managed.plist"))
+        let jamf = try Data(contentsOf: directory.appendingPathComponent("Jamf-\(suffix).plist"))
+        return [intune, jamf]
+    }
+
+    @Test func updateTemplatesSetOnlyTheProviderAndLeaveChannelChoiceIntact() throws {
+        for (suffix, provider) in [("Updates-Sparkle", "sparkle"), ("Updates-IT", "intune")] {
+            for data in try templates(suffix) {
+                let raw = try PropertyListSerialization.propertyList(from: data, format: nil)
+                let settings = try #require(raw as? [String: String])
+                #expect(settings == ["ManagedUpdateManagement": provider])
+                let managed = ManagedPolicy { settings[$0.rawValue] }
+                #expect(managed.invalid.isEmpty && managed.keys == [.updateManagement])
+                let update = UpdatePolicy(managed)
+                #expect(update.channel == nil && update.allowsSparkle == (provider == "sparkle"))
+                #expect(!update.includesCandidates(userPreference: false))
+                #expect(update.includesCandidates(userPreference: true) == (provider == "sparkle"))
+            }
+        }
+    }
+
+    @Test func managedTemplatesAgreeOnAllFifteenSettings() throws {
         let realm = "CORP.EXAMPLE.COM"
         let apps = [ClientProfile.safari.identity.bundleID: realm, ClientProfile.edge.identity.bundleID: realm]
         let expected = policy([
@@ -21,7 +50,7 @@ import Testing
             .redactedExport: true, .notifications: true, .expiryWarning: 30,
             .quietHours: ["expiry": "22:00-07:00", "platformSignIn": "20:00-08:00"], .platformThreshold: 2
         ])
-        for data in [intune, jamf] {
+        for data in try templates("Managed") {
             let raw = try PropertyListSerialization.propertyList(from: data, format: nil)
             let settings = try #require(raw as? [String: Any])
             #expect(settings.count == 15 && Set(settings.keys) == Set(ManagedPolicy.Key.allCases.map(\.rawValue)))

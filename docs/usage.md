@@ -464,7 +464,9 @@ or opt into **Download and install on quit** under **Settings… → Updates**.
 You can turn off scheduled checks or use **Check for Updates…** in the menu.
 Read-only diagnostics pause new checks and postpone relaunches.
 On managed Macs, **Settings… → Management** shows whether the channel
-is fixed or your organization distributes updates through Intune.
+is fixed or your organization distributes updates through Intune. If a
+menu check is unavailable, compare it with **Settings… → Updates** and
+[check for a diagnostic pause or policy restriction](management.md#troubleshoot-update-checks).
 
 ### Try a release candidate
 

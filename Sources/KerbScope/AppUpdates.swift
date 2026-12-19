@@ -16,7 +16,7 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     @Published private var relaunchDiscarded = false
     private var unseenOffer = false
     private var postponed: (item: SUAppcastItem, install: () -> Void)?
-    private var started = false
+    @Published private var started = false
     private var revocations: UpdateRevocations?
     private var scheduledRefresh: Task<Void, Never>?
     private var refresh: Task<Void, Never>?
@@ -74,12 +74,42 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
         }
     }
     var checkTitle: String {
-        if policy.valid && !policy.allowsSparkle { return "Updates Managed by Intune" }
+        if !policy.valid { return "Invalid Managed Update Settings" }
+        if !policy.allowsSparkle { return "Updates Managed by Intune" }
         if requiresRestart { return "Restart KerbScope to Check for Updates" }
+        if failure != nil { return "Updates Unavailable · See Settings" }
+        if paused { return "Updates Paused During Diagnostics" }
+        if relaunching { return "Restarting KerbScope…" }
         if checkingKey { return includeCandidates ? "Checking Release Candidates…" : "Checking Update Key…" }
         if preflight.manualPending { return "Waiting to Check…" }
+        if busy { return "Waiting for Ticket Check…" }
+        if !started { return "Starting Updater…" }
+        if !canCheck { return "Updater Busy…" }
         return hasReminder ? "Review Update…" : "Check for Updates…"
     }
+
+    /// Settings observes this object through SwiftUI. The status menu needs the
+    /// same changes even when it was opened before the first ticket read finished.
+    func bindCheckItem(_ item: NSMenuItem) -> AnyCancellable {
+        configureCheckItem(item)
+        let refresh: @MainActor @Sendable () -> Void = { [weak self, weak item] in
+            guard let item, item.menu != nil else { return }
+            self?.configureCheckItem(item)
+        }
+        return objectWillChange.sink { _ in
+            // Read after @Published stores the value, including during menu tracking.
+            RunLoop.main.perform(inModes: [.default, .eventTracking]) {
+                MainActor.assumeIsolated { refresh() }
+            }
+        }
+    }
+
+    private func configureCheckItem(_ item: NSMenuItem) {
+        item.title = checkTitle
+        item.isEnabled = canCheck
+        item.toolTip = unavailable ?? (paused ? "Updates pause during read-only diagnostics." : nil)
+    }
+
     var lastCheck: Date? { updater?.lastUpdateCheckDate }
     var checksAutomatically: Bool {
         get { enabled && updater?.automaticallyChecksForUpdates == true }
